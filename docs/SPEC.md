@@ -835,10 +835,32 @@ When Gemini returns a candidate schema:
 
 ## 13. Frontend
 
-- React 18 + Vite SPA located in `packages/dashboard`.
-- Authenticates against Admin API by prompting operator for `ADMIN_API_TOKEN` at runtime (stored in `sessionStorage`; `VITE_ADMIN_TOKEN` is removed from build env).
-- Consumes real-time updates via fetch-based SSE client (using `@microsoft/fetch-event-source` or native fetch streaming) connected to `/api/sse`.
-- Provides full visual schema diff viewer, schema editor, replay score view, and proposal approval controls.
+- **Architecture:** React 18 + Vite Single Page Application located in `packages/dashboard`.
+- **Design System:** Original, dependency-free CSS design system using CSS custom properties with 4/8px spacing scale, modular type scale, system font stack (no external Google Fonts or CDN assets), subtle layered shadows, and 150ms transitions respecting `prefers-reduced-motion`.
+- **Themes:** Dual-theme engine supporting Light and Dark modes via CSS variables and `data-theme` attribute on `document.documentElement`, falling back to `prefers-color-scheme`, with persistent local state through `ThemeToggle`.
+- **Navigation & Layout:** Semantic `<nav>` sidebar grouped into **Monitor** (Overview, Live Feed, Status), **Review** (Quarantine, Proposals), **Configure** (Sources, Schemas), and **Try it** (Simulator, Guided Demo); collapsible on mobile viewports; top bar with page title, SSE live connection tooltip indicator, and theme switcher.
+- **Routes:**
+  - `/` — **Overview**: Hero explainer, responsive 6-stage SVG pipeline diagram with live stage stats, active metric cards, actionable attention list, and first-run onboarding checklist.
+  - `/feed` — **Live Feed**: Real-time event stream capped at 200 items, source and status filter bar, pause/resume with new event counter, relative timestamps with exact hover times.
+  - `/demo` — **Guided Demo**: Interactive 4-step walkthrough exercising the simulator, drift quarantine, proposal review, and atomic approval.
+  - `/quarantine` — **Quarantine**: Quarantined event groups clustered by `driftFingerprint`, count badges, value-free diff summary, and proposal shortcuts.
+  - `/proposals` — **Proposals**: Structural schema proposals with approval stepper, replay validation meter, breaking change warnings, and confirmation dialogs.
+  - `/schemas` — **Schemas**: JSON Schema Draft-07 contracts with version timeline, active badges, and read-only `CodeBlock` with copy button.
+  - `/sources` — **Sources**: Provider adapter configuration with endpoint connection guide and copyable URL patterns.
+  - `/status` — **Status**: Gateway health banner, BullMQ queue metrics, event pipeline counters, and SSE subscriber counts.
+  - `/simulator` — **Simulator**: Webhook dispatcher testing tool with preconfigured drift mutation presets.
+  - `*` — **Not Found**: Accessible 404 error view with SVG illustration and return navigation.
+- **Shared Component Library (`packages/dashboard/src/components/shared/`):**
+  - `PageHeader` — Accessible page title, single-sentence summary, and optional inline `InfoTip`.
+  - `EmptyState` — Original inline SVG illustration, descriptive explanation, and primary action button.
+  - `Skeleton` — Screen-reader accessible loading placeholder with ARIA live announcements.
+  - `Toast` / `useToast` — Transient notification alerts with `role="status"` / `role="alert"` and ARIA live regions.
+  - `ConfirmDialog` — Accessible modal dialog with focus trapping, backdrop overlay, and Escape key dismissal.
+  - `InfoTip` — Keyboard-accessible inline jargon tooltips for concepts like quarantine, replay, and drift fingerprints.
+  - `CodeBlock` — Monospace schema display with copy button and strict payload omission.
+  - `StatusBadge` — WCAG AA compliant badge combining distinct inline SVG icons with text status labels.
+  - `ThemeToggle` — Accessible theme switcher with inline SVG sun/moon icons.
+- **Zero-Payload Security & Privacy:** Strict adherence to zero-payload exposure rules: payload values, authorization headers, and raw hashes are never rendered in DOM nodes or accessible in state, except behind the explicit operator "Reveal payload" confirmation. Authentication token resides strictly in React state / `sessionStorage`, never written to `localStorage`.
 
 ---
 

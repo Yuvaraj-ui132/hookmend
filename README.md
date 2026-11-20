@@ -34,13 +34,15 @@ Hookmend intercepts incoming webhooks and executes the following self-healing pi
 
 <!-- demo GIF goes here: docs/media/demo.gif -->
 
-The demonstration demonstrates:
-1. Receiving valid synthetic webhooks and forwarding them downstream to an HTTP receiver.
-2. Injecting breaking schema drift (e.g., changing numerical amounts to currency strings, removing order IDs).
-3. Immediate quarantine of non-conforming events and real-time alert dispatch to the React dashboard over Server-Sent Events.
-4. Reviewing the structural diff and automated schema migration proposal in the dashboard interface.
-5. In-memory validation replay against quarantined events and transactional schema activation.
-6. Safe re-enqueueing and at-least-once delivery of recovered events.
+The operator dashboard provides an interactive walkthrough and real-time monitoring interface:
+1. **Overview Page (`/`)**: 30-second conceptual summary, live 6-stage SVG pipeline diagram with real-time counters, active health indicators, attention items (pending proposals, quarantined groups), and an interactive first-run onboarding checklist.
+2. **Guided Demo (`/demo`)**: A self-paced, 4-step interactive walkthrough that simulates webhook dispatch, demonstrates automatic schema drift detection and quarantine, inspects candidate JSON Schema repairs, and approves migrations for automated event redelivery.
+3. **Live Feed (`/feed`)**: Real-time event stream over Server-Sent Events (SSE) with sticky filters, pause/resume buffering, and relative timestamp tooltips.
+4. **Quarantine Triage (`/quarantine`)**: Quarantined events grouped by deterministic `driftFingerprint` with value-free structural diffs and quick-approval shortcuts.
+5. **Schema Proposals (`/proposals`)**: Side-by-side JSON Schema diffs, candidate validation replay scores, breaking change detection, and transactional schema promotion.
+6. **Zero-Payload Redaction**: Strict compliance with privacy constraints — payload values are never displayed in logs, SSE streams, or UI views without explicit operator action.
+
+*(Note: Visual presentation is styled with an original dependency-free CSS design system and system font stack; full browser visual screenshots will be verified upon UI deployment).*
 
 ---
 

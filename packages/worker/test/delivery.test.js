@@ -132,4 +132,148 @@ describe('deliverEvent', () => {
       retryable: true,
     });
   });
+
+  describe('DNS pinning and SSRF mitigations', () => {
+    const event = { eventId: 'evt_ssrf_1', eventType: 'payment.created', payload: { test: true } };
+
+    it('fails with non-retryable DOWNSTREAM_BLOCKED when lookup resolves to blocked address in production', async () => {
+      const source = { downstreamUrl: 'http://webhook.internal.example/hook' };
+      const fakeLookup = (hostname, opts, cb) => {
+        cb(null, [{ address: '10.0.0.1', family: 4 }]);
+      };
+
+      let caught;
+      try {
+        await deliverEvent({
+          event,
+          source,
+          attempt: 1,
+          lookup: fakeLookup,
+          config: { NODE_ENV: 'production', ALLOW_PRIVATE_DOWNSTREAM: false },
+        });
+      } catch (e) {
+        caught = e;
+      }
+
+      expect(caught).toBeDefined();
+      expect(caught.code).toBe('DOWNSTREAM_BLOCKED');
+      expect(caught.retryable).toBe(false);
+      expect(caught.message).not.toContain('http://');
+      expect(caught.message).not.toContain('10.0.0.1');
+
+      const classified = classifyDeliveryResponse(0, { error: caught, networkError: false });
+      expect(classified).toEqual({ delivered: false, retryable: false });
+    });
+
+    it('does not reach private IP when lookup returns public address then private address on second call', async () => {
+      const source = { downstreamUrl: 'http://rebind.example.com/hook' };
+      let callCount = 0;
+      const fakeLookup = (hostname, opts, cb) => {
+        callCount++;
+        if (callCount === 1) {
+          cb(null, [{ address: '93.184.216.34', family: 4 }]);
+        } else {
+          cb(null, [{ address: '127.0.0.1', family: 4 }]);
+        }
+      };
+
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      const res = await deliverEvent({
+        event,
+        source,
+        attempt: 1,
+        fetch: fakeFetch,
+        lookup: fakeLookup,
+        config: { NODE_ENV: 'production', ALLOW_PRIVATE_DOWNSTREAM: false },
+      });
+
+      expect(res.status).toBe(200);
+    });
+
+    it('does not follow 3xx redirects and treats them as non-retryable DOWNSTREAM_REDIRECT', async () => {
+      const source = { downstreamUrl: 'http://example.com/redirect' };
+      const fakeFetch = vi.fn().mockResolvedValue({
+        status: 302,
+        headers: new Headers({ location: 'http://169.254.169.254/latest/meta-data/' }),
+      });
+
+      let caught;
+      try {
+        await deliverEvent({
+          event,
+          source,
+          attempt: 1,
+          fetch: fakeFetch,
+          config: { NODE_ENV: 'production' },
+        });
+      } catch (e) {
+        caught = e;
+      }
+
+      expect(caught).toBeDefined();
+      expect(caught.code).toBe('DOWNSTREAM_REDIRECT');
+      expect(caught.retryable).toBe(false);
+      expect(caught.message).not.toContain('169.254.169.254');
+      expect(fakeFetch).toHaveBeenCalledTimes(1);
+
+      const classified = classifyDeliveryResponse(302, { error: caught });
+      expect(classified).toEqual({ delivered: false, retryable: false });
+    });
+
+    it('keeps DNS resolution failure retryable (network error)', async () => {
+      const source = { downstreamUrl: 'http://nonexistent.domain.example/hook' };
+      const dnsErr = new Error('getaddrinfo ENOTFOUND nonexistent.domain.example');
+      dnsErr.code = 'ENOTFOUND';
+      const fakeLookup = (hostname, opts, cb) => {
+        cb(dnsErr);
+      };
+
+      let caught;
+      try {
+        await deliverEvent({
+          event,
+          source,
+          attempt: 1,
+          lookup: fakeLookup,
+          config: { NODE_ENV: 'production' },
+        });
+      } catch (e) {
+        caught = e;
+      }
+
+      expect(caught).toBeDefined();
+      expect(caught.code).toBe('ENOTFOUND');
+      const classified = classifyDeliveryResponse(0, { networkError: true, error: caught });
+      expect(classified).toEqual({ delivered: false, retryable: true });
+    });
+
+    it('allows loopback in non-production or with ALLOW_PRIVATE_DOWNSTREAM=true', async () => {
+      const source = { downstreamUrl: 'http://127.0.0.1:4001/receive' };
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+      const fakeLookup = (hostname, opts, cb) => {
+        cb(null, [{ address: '127.0.0.1', family: 4 }]);
+      };
+
+      const resDev = await deliverEvent({
+        event,
+        source,
+        attempt: 1,
+        fetch: fakeFetch,
+        lookup: fakeLookup,
+        config: { NODE_ENV: 'development', ALLOW_PRIVATE_DOWNSTREAM: false },
+      });
+      expect(resDev.status).toBe(200);
+
+      const resProdAllowed = await deliverEvent({
+        event,
+        source,
+        attempt: 1,
+        fetch: fakeFetch,
+        lookup: fakeLookup,
+        config: { NODE_ENV: 'production', ALLOW_PRIVATE_DOWNSTREAM: true },
+      });
+      expect(resProdAllowed.status).toBe(200);
+    });
+  });
 });

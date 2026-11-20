@@ -459,4 +459,107 @@ describe('processEvent', () => {
     expect(audit).not.toBeNull();
     expect(audit.detail.reason).toBe('attempts_exhausted');
   });
+
+  it('sets status dead immediately without retrying when delivery fails with DOWNSTREAM_BLOCKED', async () => {
+    const eventId = 'evt_blocked_dead';
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_blocked',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-1' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const blockErr = new Error('Delivery blocked: downstream address is forbidden');
+    blockErr.code = 'DOWNSTREAM_BLOCKED';
+    blockErr.retryable = false;
+
+    const fakeFetch = vi.fn().mockRejectedValue(blockErr);
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const job = {
+      id: `${eventId}_v0`,
+      data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+      opts: { attempts: 5 },
+      attemptsMade: 0, // First attempt
+    };
+
+    await expect(
+      processEvent({
+        job,
+        db,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      })
+    ).rejects.toThrow();
+
+    const updated = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(updated.status).toBe('dead');
+    expect(updated.deliveryAttempts).toBe(1);
+    expect(updated.lastError.code).toBe('DOWNSTREAM_BLOCKED');
+    expect(updated.lastError.message).not.toContain('http');
+    expect(updated.expireAt).toBeInstanceOf(Date);
+  });
+
+  it('sets status dead immediately without retrying when delivery fails with DOWNSTREAM_REDIRECT', async () => {
+    const eventId = 'evt_redirect_dead';
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_redirect',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-1' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const redirectErr = new Error('Redirects are not allowed');
+    redirectErr.code = 'DOWNSTREAM_REDIRECT';
+    redirectErr.retryable = false;
+
+    const fakeFetch = vi.fn().mockRejectedValue(redirectErr);
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const job = {
+      id: `${eventId}_v0`,
+      data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+      opts: { attempts: 5 },
+      attemptsMade: 0,
+    };
+
+    await expect(
+      processEvent({
+        job,
+        db,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      })
+    ).rejects.toThrow();
+
+    const updated = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(updated.status).toBe('dead');
+    expect(updated.deliveryAttempts).toBe(1);
+    expect(updated.lastError.code).toBe('DOWNSTREAM_REDIRECT');
+    expect(updated.expireAt).toBeInstanceOf(Date);
+  });
 });

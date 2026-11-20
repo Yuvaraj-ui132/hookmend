@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { validateDownstreamUrl } from '../src/downstreamUrl.js';
+import { validateDownstreamUrl, isBlockedAddress } from '../src/downstreamUrl.js';
 
 describe('validateDownstreamUrl', () => {
   // ── Non-HTTP schemes rejected ──────────────────────────────────────────────
@@ -82,5 +82,76 @@ describe('validateDownstreamUrl', () => {
 
   it('allows 172.15.0.1 in production (not in 172.16/12)', () => {
     expect(validateDownstreamUrl('http://172.15.0.1/hook', { NODE_ENV: 'production' })).toBeNull();
+  });
+
+  // ── Embedded credentials (userinfo) rejected ─────────────────────────────
+  it('rejects URLs with embedded credentials (userinfo)', () => {
+    expect(validateDownstreamUrl('http://user:pass@example.com/webhook', {})).not.toBeNull();
+    expect(validateDownstreamUrl('https://admin@example.com/webhook', {})).not.toBeNull();
+  });
+});
+
+describe('isBlockedAddress', () => {
+  it('blocks IPv4 loopback 127.0.0.0/8 in production', () => {
+    expect(isBlockedAddress('127.0.0.1', { production: true })).toBe(true);
+    expect(isBlockedAddress('127.255.255.254', { production: true })).toBe(true);
+  });
+
+  it('blocks private IPv4 ranges in production', () => {
+    expect(isBlockedAddress('10.0.0.1', { production: true })).toBe(true);
+    expect(isBlockedAddress('172.16.0.1', { production: true })).toBe(true);
+    expect(isBlockedAddress('172.31.255.255', { production: true })).toBe(true);
+    expect(isBlockedAddress('192.168.1.1', { production: true })).toBe(true);
+  });
+
+  it('always blocks 169.254.0.0/16 (link-local / IMDS) in all environments', () => {
+    expect(isBlockedAddress('169.254.169.254', { production: false })).toBe(true);
+    expect(isBlockedAddress('169.254.0.1', { production: true, allowPrivate: true })).toBe(true);
+    expect(isBlockedAddress('169.254.1.1', { production: false, allowPrivate: true })).toBe(true);
+  });
+
+  it('blocks 0.0.0.0 in all environments', () => {
+    expect(isBlockedAddress('0.0.0.0', { production: true })).toBe(true);
+    expect(isBlockedAddress('0.0.0.0', { production: false })).toBe(true);
+  });
+
+  it('blocks IPv6 loopback ::1 in production', () => {
+    expect(isBlockedAddress('::1', { production: true })).toBe(true);
+    expect(isBlockedAddress('::', { production: true })).toBe(true);
+  });
+
+  it('blocks IPv6 unique local fc00::/7 in production', () => {
+    expect(isBlockedAddress('fc00::1', { production: true })).toBe(true);
+    expect(isBlockedAddress('fd12:3456:789a::1', { production: true })).toBe(true);
+  });
+
+  it('blocks IPv6 link-local fe80::/10 in production', () => {
+    expect(isBlockedAddress('fe80::1', { production: true })).toBe(true);
+    expect(isBlockedAddress('fe80::1234:5678', { production: true })).toBe(true);
+  });
+
+  it('blocks IPv4-mapped IPv6 addresses for blocked targets', () => {
+    expect(isBlockedAddress('::ffff:10.0.0.1', { production: true })).toBe(true);
+    expect(isBlockedAddress('::ffff:127.0.0.1', { production: true })).toBe(true);
+    expect(isBlockedAddress('::ffff:169.254.1.1', { production: false })).toBe(true);
+    expect(isBlockedAddress('::ffff:192.168.1.1', { production: true })).toBe(true);
+    expect(isBlockedAddress('::ffff:172.16.0.1', { production: true })).toBe(true);
+    expect(isBlockedAddress('::ffff:0.0.0.0', { production: true })).toBe(true);
+  });
+
+  it('allows public IPv4 and IPv6 addresses', () => {
+    expect(isBlockedAddress('8.8.8.8', { production: true })).toBe(false);
+    expect(isBlockedAddress('1.1.1.1', { production: true })).toBe(false);
+    expect(isBlockedAddress('93.184.216.34', { production: true })).toBe(false);
+    expect(isBlockedAddress('2607:f8b0:4005:805::200e', { production: true })).toBe(false);
+  });
+
+  it('allows loopback and private ranges in non-production or with allowPrivate=true', () => {
+    expect(isBlockedAddress('127.0.0.1', { production: false })).toBe(false);
+    expect(isBlockedAddress('10.0.0.1', { production: false })).toBe(false);
+    expect(isBlockedAddress('192.168.1.1', { production: false })).toBe(false);
+    expect(isBlockedAddress('::1', { production: false })).toBe(false);
+    expect(isBlockedAddress('127.0.0.1', { production: true, allowPrivate: true })).toBe(false);
+    expect(isBlockedAddress('10.0.0.1', { production: true, allowPrivate: true })).toBe(false);
   });
 });

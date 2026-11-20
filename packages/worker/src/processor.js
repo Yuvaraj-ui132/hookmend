@@ -207,6 +207,7 @@ export async function processEvent({ job, db, deps }) {
 
   const { delivered, retryable } = classifyDeliveryResponse(deliveryStatus, {
     networkError: Boolean(deliveryErr),
+    error: deliveryErr,
   });
 
   if (delivered) {
@@ -248,12 +249,18 @@ export async function processEvent({ job, db, deps }) {
 
   // Not delivered
   const isLastAttempt = currentAttempt >= maxAttempts;
-  const rawMsg = deliveryErr ? deliveryErr.message : `HTTP ${deliveryStatus}`;
-  const errorMsg = rawMsg.replace(/https?:\/\/[^\s]+/gi, '[redacted]').slice(0, 200);
+  let rawMsg = deliveryErr ? deliveryErr.message : `HTTP ${deliveryStatus}`;
+  let errorMsg = rawMsg.replace(/https?:\/\/[^\s]+/gi, '[redacted]').slice(0, 200);
+
+  if (deliveryErr?.code === 'DOWNSTREAM_BLOCKED') {
+    errorMsg = 'Delivery blocked: downstream address is forbidden';
+  } else if (deliveryErr?.code === 'DOWNSTREAM_REDIRECT') {
+    errorMsg = 'Downstream redirect is forbidden';
+  }
 
   const errorCode = deliveryErr
-    ? (deliveryErr.cause?.code || deliveryErr.code || deliveryErr.cause?.name || deliveryErr.name || 'NETWORK_ERROR')
-    : (isLastAttempt ? 'DOWNSTREAM_EXHAUSTED' : (retryable ? 'DOWNSTREAM_ERROR' : 'NON_RETRYABLE_ERROR'));
+    ? (deliveryErr.code || deliveryErr.cause?.code || deliveryErr.cause?.name || deliveryErr.name || 'NETWORK_ERROR')
+    : (deliveryStatus >= 300 && deliveryStatus < 400 ? 'DOWNSTREAM_REDIRECT' : (isLastAttempt ? 'DOWNSTREAM_EXHAUSTED' : (retryable ? 'DOWNSTREAM_ERROR' : 'NON_RETRYABLE_ERROR')));
 
   if (retryable && !isLastAttempt) {
     // Retryable failure, attempts remain -> Mark failed, throw for BullMQ backoff retry

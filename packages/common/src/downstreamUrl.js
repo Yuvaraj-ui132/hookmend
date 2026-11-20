@@ -1,17 +1,93 @@
 /**
  * packages/common/src/downstreamUrl.js
- * D39: Shared downstream URL validator.
- *
- * Returns null if valid, or an error string if invalid.
+ * D39 & D57: Shared downstream URL and connect-time IP validator.
  *
  * Rules:
- * - Must parse as http or https
- * - ALWAYS reject 169.254.0.0/16 (link-local / IMDS)
- * - ALWAYS reject host "metadata.google.internal"
- * - Reject loopback (127.x, ::1, localhost) always in production, unless ALLOW_PRIVATE_DOWNSTREAM
- * - Reject private ranges (10/8, 172.16/12, 192.168/16) in production unless ALLOW_PRIVATE_DOWNSTREAM
+ * - Must parse as http or https scheme
+ * - Rejects embedded credentials (username/password)
+ * - ALWAYS rejects 169.254.0.0/16 (link-local / IMDS) and ::ffff:169.254.0.0/16 in all environments
+ * - ALWAYS rejects 0.0.0.0 (unspecified) in all environments
+ * - ALWAYS rejects host "metadata.google.internal"
+ * - Rejects loopback (127.0.0.0/8, ::1, localhost) in production unless ALLOW_PRIVATE_DOWNSTREAM=true
+ * - Rejects private ranges (10/8, 172.16/12, 192.168/16) in production unless ALLOW_PRIVATE_DOWNSTREAM=true
+ * - Rejects IPv6 unique local (fc00::/7) and link-local (fe80::/10) in production unless ALLOW_PRIVATE_DOWNSTREAM=true
+ */
+
+import net from 'node:net';
+
+/**
+ * Checks if an IP address is blocked according to environment policy.
  *
- * Known limitation (D39): DNS rebinding is NOT handled.
+ * @param {string} ip - IP address string (IPv4 or IPv6)
+ * @param {object} [options]
+ * @param {boolean} [options.production=false]
+ * @param {boolean} [options.allowPrivate=false]
+ * @returns {boolean} true if blocked, false if allowed
+ */
+export function isBlockedAddress(ip, { production = false, allowPrivate = false } = {}) {
+  if (!ip || typeof ip !== 'string') return true;
+
+  let cleanIp = ip.trim().toLowerCase();
+  if (cleanIp.startsWith('[') && cleanIp.endsWith(']')) {
+    cleanIp = cleanIp.slice(1, -1);
+  }
+
+  // Handle IPv4-mapped IPv6 (e.g. ::ffff:10.0.0.1 or ::ffff:127.0.0.1)
+  const mappedMatch = cleanIp.match(/^(?:::ffff:|(?:0+:){5}ffff:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mappedMatch) {
+    cleanIp = mappedMatch[1];
+  }
+
+  const ver = net.isIP(cleanIp);
+  if (!ver) return true; // Invalid IP format is treated as blocked
+
+  if (ver === 4) {
+    const parts = cleanIp.split('.').map(Number);
+    const [a, b] = parts;
+
+    // 0.0.0.0/8 (unspecified / current network) -> always blocked
+    if (a === 0) return true;
+
+    // 169.254.0.0/16 (link-local / IMDS) -> always blocked in all environments
+    if (a === 169 && b === 254) return true;
+
+    // Loopback 127.0.0.0/8 -> blocked in production unless allowPrivate
+    if (a === 127) {
+      return Boolean(production && !allowPrivate);
+    }
+
+    // Private IPv4: 10/8, 172.16/12, 192.168/16 -> blocked in production unless allowPrivate
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+      return Boolean(production && !allowPrivate);
+    }
+
+    return false;
+  }
+
+  if (ver === 6) {
+    // Unspecified (::) or loopback (::1)
+    if (cleanIp === '::' || cleanIp === '::1' || cleanIp === '0:0:0:0:0:0:0:1' || cleanIp === '0:0:0:0:0:0:0:0') {
+      return Boolean(production && !allowPrivate);
+    }
+
+    // Unique local fc00::/7 (fc00:: - fdff::)
+    if (/^f[cd][0-9a-f]{2}:/i.test(cleanIp) || cleanIp.startsWith('fc') || cleanIp.startsWith('fd')) {
+      return Boolean(production && !allowPrivate);
+    }
+
+    // Link-local fe80::/10 (fe80:: - febf::)
+    if (/^fe[89ab]/i.test(cleanIp)) {
+      return Boolean(production && !allowPrivate);
+    }
+
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Validates a downstream URL at registration/update time.
  *
  * @param {string} url
  * @param {{ NODE_ENV?: string, ALLOW_PRIVATE_DOWNSTREAM?: boolean }} config
@@ -34,6 +110,11 @@ export function validateDownstreamUrl(url, config = {}) {
     return `downstreamUrl must use http or https scheme, got "${parsed.protocol}"`;
   }
 
+  // Embedded credentials (userinfo) forbidden
+  if (parsed.username || parsed.password) {
+    return 'downstreamUrl must not contain embedded credentials';
+  }
+
   const host = parsed.hostname.toLowerCase();
 
   // Always reject metadata.google.internal
@@ -41,70 +122,28 @@ export function validateDownstreamUrl(url, config = {}) {
     return 'downstreamUrl host "metadata.google.internal" is always forbidden';
   }
 
-  // Parse IP for further checks
-  const ip = host;
-
-  // Always reject 169.254.0.0/16 (link-local)
-  if (isLinkLocal(ip)) {
-    return `downstreamUrl host is in the link-local range (169.254.0.0/16): "${host}"`;
-  }
-
   const isProduction = config.NODE_ENV === 'production';
   const allowPrivate = config.ALLOW_PRIVATE_DOWNSTREAM === true;
 
-  if (isProduction && !allowPrivate) {
-    // Reject loopback
-    if (isLoopback(host)) {
+  // Loopback by hostname
+  if (host === 'localhost') {
+    if (isProduction && !allowPrivate) {
       return `downstreamUrl host "${host}" is a loopback address (forbidden in production)`;
     }
+    return null;
+  }
 
-    // Reject private ranges
-    if (isPrivateIp(ip)) {
-      return `downstreamUrl host "${host}" is in a private IP range (forbidden in production without ALLOW_PRIVATE_DOWNSTREAM)`;
+  // If host is an IP address
+  let cleanHost = host;
+  if (cleanHost.startsWith('[') && cleanHost.endsWith(']')) {
+    cleanHost = cleanHost.slice(1, -1);
+  }
+
+  if (net.isIP(cleanHost)) {
+    if (isBlockedAddress(cleanHost, { production: isProduction, allowPrivate })) {
+      return `downstreamUrl host "${host}" is forbidden by security policy`;
     }
   }
 
   return null;
-}
-
-/** 169.254.0.0/16 */
-function isLinkLocal(host) {
-  const parts = ipv4Parts(host);
-  if (!parts) return false;
-  return parts[0] === 169 && parts[1] === 254;
-}
-
-/** loopback: 127.0.0.0/8, ::1, or "localhost" */
-function isLoopback(host) {
-  if (host === 'localhost' || host === '::1') return true;
-  const parts = ipv4Parts(host);
-  if (!parts) return false;
-  return parts[0] === 127;
-}
-
-/**
- * Private IPv4 ranges:
- *   10.0.0.0/8
- *   172.16.0.0/12  (172.16.x.x – 172.31.x.x)
- *   192.168.0.0/16
- */
-function isPrivateIp(host) {
-  const parts = ipv4Parts(host);
-  if (!parts) return false;
-  const [a, b] = parts;
-  if (a === 10) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  return false;
-}
-
-/**
- * Parse dotted-decimal IPv4 string → [a, b, c, d] or null if not IPv4.
- */
-function ipv4Parts(host) {
-  const parts = host.split('.');
-  if (parts.length !== 4) return null;
-  const nums = parts.map(Number);
-  if (nums.some((n) => isNaN(n) || n < 0 || n > 255)) return null;
-  return nums;
 }

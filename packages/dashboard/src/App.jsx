@@ -16,6 +16,9 @@ import Schemas from './pages/Schemas.jsx';
 import Sources from './pages/Sources.jsx';
 import Status from './pages/Status.jsx';
 import Simulator from './pages/Simulator.jsx';
+import Overview from './pages/Overview.jsx';
+import NotFound from './pages/NotFound.jsx';
+import GuidedDemo from './pages/GuidedDemo.jsx';
 
 function AuthenticatedApp() {
   const { isAuthenticated } = useAuth();
@@ -28,14 +31,16 @@ function AuthenticatedApp() {
     <SseProvider>
       <Routes>
         <Route path="/" element={<Layout />}>
-          <Route index element={<LiveFeed />} />
+          <Route index element={<Overview />} />
+          <Route path="feed" element={<LiveFeed />} />
           <Route path="quarantine" element={<Quarantine />} />
           <Route path="proposals" element={<Proposals />} />
           <Route path="schemas" element={<Schemas />} />
           <Route path="sources" element={<Sources />} />
           <Route path="status" element={<Status />} />
           <Route path="simulator" element={<Simulator />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="demo" element={<GuidedDemo />} />
+          <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
     </SseProvider>

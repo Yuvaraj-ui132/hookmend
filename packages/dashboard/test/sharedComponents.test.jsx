@@ -228,7 +228,10 @@ describe('ThemeToggle', () => {
   });
 
   it('attempts localStorage write on theme toggle', () => {
-    const setItemSpy = vi.spyOn(localStorage, 'setItem');
+    // Reset to known state
+    document.documentElement.removeAttribute('data-theme');
+    localStorage.clear();
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
     render(<ThemeToggle />);
     fireEvent.click(screen.getByRole('button'));
     expect(setItemSpy).toHaveBeenCalled();
@@ -286,7 +289,7 @@ describe('Zero-payload extended — Overview and GuidedDemo', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/Hookmend/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/Hookmend/i).length).toBeGreaterThan(0);
     });
 
     expect(container.innerHTML).not.toContain(SENSITIVE);

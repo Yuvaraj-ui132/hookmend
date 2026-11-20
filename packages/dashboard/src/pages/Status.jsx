@@ -8,6 +8,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSse } from '../context/SseContext.jsx';
 import { apiGet } from '../api/client.js';
+import Skeleton from '../components/shared/Skeleton.jsx';
+import InfoTip from '../components/shared/InfoTip.jsx';
 
 export default function Status() {
   const { token } = useAuth();
@@ -18,6 +20,10 @@ export default function Status() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [lastUpdated, setLastUpdated] = useState(null);
+
+  useEffect(() => {
+    document.title = 'Hookmend — Status';
+  }, []);
 
   const fetchStats = useCallback(async () => {
     setError('');
@@ -72,12 +78,17 @@ export default function Status() {
   const pendingProposals = stats?.pendingProposals ?? stats?.proposals?.pending_review ?? 0;
   const queueCounts = stats?.queues || {};
 
+  const isHealthy = (eventCounts.dead ?? 0) === 0 && (eventCounts.failed ?? 0) === 0;
+
   return (
-    <div className="page" id="status-page">
-      <div className="page-header flex-between">
+    <div className="page page-enter" id="status-page">
+      <div className="page-header flex-between" style={{ marginBottom: '0.75rem' }}>
         <div>
           <h1 className="page-title">System Status</h1>
-          <p className="page-subtitle">Real-time health, counters, queue metrics, and throughput</p>
+          <p className="page-subtitle">
+            Real-time pipeline health, event counters, BullMQ queues, and throughput.{' '}
+            <InfoTip label="What is this?" tip="Live gateway diagnostics showing event progression, retry counts, queue backpressure, and connected SSE operator clients." />
+          </p>
         </div>
         <div className="flex gap-2 align-center">
           {lastUpdated && (
@@ -86,15 +97,45 @@ export default function Status() {
             </span>
           )}
           <button id="refresh-stats-btn" className="btn btn-ghost" onClick={fetchStats}>
-            🔄 Refresh
+            ↺ Refresh
           </button>
         </div>
       </div>
 
       {error && <div className="alert alert-danger" role="alert">{error}</div>}
 
+      {/* Overall Health Banner */}
+      {!loading && stats && (
+        <div
+          className="card mb-4"
+          style={{
+            borderLeft: `4px solid ${isHealthy ? 'var(--success)' : 'var(--danger)'}`,
+            padding: '1rem 1.25rem',
+            background: isHealthy ? 'rgba(34, 197, 94, 0.05)' : 'rgba(239, 68, 68, 0.05)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <span style={{ fontSize: '1.25rem', color: isHealthy ? 'var(--success)' : 'var(--danger)' }}>
+              {isHealthy ? '✓' : '⚠️'}
+            </span>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>
+                {isHealthy ? 'All Systems Healthy' : 'Action Required'}
+              </div>
+              <div className="text-xs text-muted" style={{ marginTop: '0.2rem' }}>
+                {isHealthy
+                  ? 'All events are being ingested, validated, and forwarded downstream normally with zero dead events.'
+                  : `${eventCounts.dead ?? 0} dead event(s) and ${eventCounts.failed ?? 0} retry failure(s) detected. Check downstream endpoints.`}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {loading && !stats ? (
-        <div className="loading-state">Loading metrics…</div>
+        <div className="loading-state">
+          <Skeleton lines={5} label="Loading metrics…" />
+        </div>
       ) : (
         <div className="flex flex-col gap-4">
           {/* Top overview cards */}
@@ -108,31 +149,40 @@ export default function Status() {
             <div className="stat-card">
               <div className="stat-label">Delivered Events</div>
               <div className="stat-value text-success">{eventCounts.delivered ?? 0}</div>
-              <div className="stat-sub">Successfully processed</div>
+              <div className="stat-sub">Forwarded downstream</div>
             </div>
 
             <div className="stat-card">
-              <div className="stat-label">Quarantined Events</div>
+              <div className="stat-label">
+                Quarantined Events{' '}
+                <InfoTip label="?" tip="Events held because their JSON shape didn't match the active schema." />
+              </div>
               <div className="stat-value text-warning">{eventCounts.quarantined ?? 0}</div>
-              <div className="stat-sub">Schema drift detected</div>
+              <div className="stat-sub">Awaiting operator review</div>
             </div>
 
             <div className="stat-card">
-              <div className="stat-label">Dead Events</div>
+              <div className="stat-label">
+                Dead Events{' '}
+                <InfoTip label="?" tip="Events that exceeded all delivery retries or encountered unrecoverable errors." />
+              </div>
               <div className="stat-value text-danger">{eventCounts.dead ?? 0}</div>
-              <div className="stat-sub">Exhausted retries</div>
+              <div className="stat-sub">Exhausted retry budget</div>
             </div>
 
             <div className="stat-card">
-              <div className="stat-label">Pending Proposals</div>
+              <div className="stat-label">
+                Pending Proposals{' '}
+                <InfoTip label="?" tip="Candidate schema repairs generated by Hookmend awaiting human review." />
+              </div>
               <div className="stat-value text-accent">{pendingProposals}</div>
-              <div className="stat-sub">Awaiting admin review</div>
+              <div className="stat-sub">Ready for review</div>
             </div>
 
             <div className="stat-card">
               <div className="stat-label">SSE Subscribers</div>
               <div className="stat-value">{stats?.sseClients ?? 0}</div>
-              <div className="stat-sub">Stream state: {sseStatus}</div>
+              <div className="stat-sub">Connection: {sseStatus}</div>
             </div>
           </div>
 
@@ -143,26 +193,32 @@ export default function Status() {
               <div className="p-3 surface-2 rounded">
                 <div className="text-xs text-muted">Received</div>
                 <div className="text-lg font-bold">{eventCounts.received ?? 0}</div>
+                <div className="text-xs text-muted">Ingested & stored</div>
               </div>
               <div className="p-3 surface-2 rounded">
                 <div className="text-xs text-muted">Processing</div>
                 <div className="text-lg font-bold">{eventCounts.processing ?? 0}</div>
+                <div className="text-xs text-muted">Active in BullMQ</div>
               </div>
               <div className="p-3 surface-2 rounded">
                 <div className="text-xs text-muted">Requeue Pending</div>
                 <div className="text-lg font-bold">{eventCounts.requeue_pending ?? 0}</div>
+                <div className="text-xs text-muted">Queued to re-dispatch</div>
               </div>
               <div className="p-3 surface-2 rounded">
                 <div className="text-xs text-muted">Failed (retrying)</div>
                 <div className="text-lg font-bold">{eventCounts.failed ?? 0}</div>
+                <div className="text-xs text-muted">Backoff retry active</div>
               </div>
               <div className="p-3 surface-2 rounded">
                 <div className="text-xs text-muted">Quarantined</div>
                 <div className="text-lg font-bold text-warning">{eventCounts.quarantined ?? 0}</div>
+                <div className="text-xs text-muted">Schema drift detected</div>
               </div>
               <div className="p-3 surface-2 rounded">
                 <div className="text-xs text-muted">Delivered</div>
                 <div className="text-lg font-bold text-success">{eventCounts.delivered ?? 0}</div>
+                <div className="text-xs text-muted">200 OK from downstream</div>
               </div>
             </div>
           </div>

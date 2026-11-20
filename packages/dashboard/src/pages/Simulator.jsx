@@ -8,6 +8,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { apiGet, apiPost, asList } from '../api/client.js';
+import StatusBadge from '../components/StatusBadge.jsx';
+import EmptyState from '../components/shared/EmptyState.jsx';
+import InfoTip from '../components/shared/InfoTip.jsx';
 
 const DRIFT_PRESETS = [
   { value: 'none', label: 'none (Valid baseline payment event)' },
@@ -33,6 +36,10 @@ export default function Simulator() {
   const [count, setCount] = useState(1);
   const [simulating, setSimulating] = useState(false);
   const [results, setResults] = useState([]);
+
+  useEffect(() => {
+    document.title = 'Hookmend — Webhook Simulator';
+  }, []);
 
   const fetchSources = useCallback(async () => {
     setLoading(true);
@@ -95,11 +102,12 @@ export default function Simulator() {
   }
 
   return (
-    <div className="page" id="simulator-page">
-      <div className="page-header">
+    <div className="page page-enter" id="simulator-page">
+      <div className="page-header" style={{ marginBottom: '1rem' }}>
         <h1 className="page-title">Webhook Simulator</h1>
         <p className="page-subtitle">
-          Generate and inject synthetic signed webhooks into the ingestion pipeline to test validation, drift detection, and quarantine
+          Generate and inject synthetic signed webhooks into the ingestion pipeline to test validation, drift detection, and quarantine.{' '}
+          <InfoTip label="What is simulation?" tip="Sends synthetically generated payloads with valid HMAC signatures to test gateway behavior under controlled schema drift scenarios." />
         </p>
       </div>
 
@@ -143,7 +151,10 @@ export default function Simulator() {
             </div>
 
             <div className="form-group mb-3">
-              <label className="form-label" htmlFor="sim-drift-select">Drift Mutation Preset</label>
+              <label className="form-label" htmlFor="sim-drift-select">
+                Drift Mutation Preset{' '}
+                <InfoTip label="?" tip="Configures what structural mutation to apply to the simulated webhook payload." />
+              </label>
               <select
                 id="sim-drift-select"
                 className="form-input"
@@ -177,7 +188,7 @@ export default function Simulator() {
               className="btn btn-primary w-full"
               disabled={simulating || loading || sources.length === 0}
             >
-              {simulating ? 'Dispatching Events…' : '🚀 Dispatch Synthetic Webhook'}
+              {simulating ? 'Dispatching Events…' : 'Dispatch Synthetic Webhook'}
             </button>
           </form>
         </div>
@@ -208,7 +219,7 @@ export default function Simulator() {
                       <td><span className="badge">{r.driftPreset}</span></td>
                       <td><code className="text-xs">{r.eventId}</code></td>
                       <td>
-                        <span className="badge badge-success">{r.status}</span>
+                        <StatusBadge status={r.status} />
                       </td>
                     </tr>
                   ))}

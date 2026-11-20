@@ -1,24 +1,40 @@
 /**
  * src/pages/Sources.jsx — (D38, D46)
- * Source configuration management: list, create, edit downstreamUrl, toggle disabled, delete.
- * NEVER renders secret values or payload contents.
+ * Source configuration management. NEVER renders secret values or payload contents.
  */
-
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSse } from '../context/SseContext.jsx';
 import { apiGet, apiPost, apiPatch, apiDel, asList } from '../api/client.js';
+import EmptyState from '../components/shared/EmptyState.jsx';
+import Skeleton from '../components/shared/Skeleton.jsx';
+import ConfirmDialog from '../components/shared/ConfirmDialog.jsx';
+import InfoTip from '../components/shared/InfoTip.jsx';
+import { useToast } from '../components/shared/Toast.jsx';
+
+const ADAPTER_HEADERS = {
+  'generic-hmac': {
+    sig: 'x-hookmend-signature',
+    ts: 'x-hookmend-timestamp',
+  },
+  github: {
+    sig: 'x-hub-signature-256',
+  },
+};
+
+function copyToClipboard(text) {
+  try { navigator.clipboard.writeText(text); } catch { /* ignore */ }
+}
 
 export default function Sources() {
   const { token } = useAuth();
   const { lastEvent, addRefetchCallback } = useSse();
+  const { addToast, ToastContainer } = useToast();
 
   const [sources, setSources] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [msg, setMsg] = useState('');
 
-  // Create form state
   const [showCreate, setShowCreate] = useState(false);
   const [slug, setSlug] = useState('');
   const [adapter, setAdapter] = useState('generic-hmac');
@@ -27,9 +43,12 @@ export default function Sources() {
   const [submitting, setSubmitting] = useState(false);
   const [formErr, setFormErr] = useState('');
 
-  // Editing state: { id, downstreamUrl, disabled }
   const [editingId, setEditingId] = useState(null);
   const [editUrl, setEditUrl] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  useEffect(() => { document.title = 'Hookmend — Sources'; }, []);
 
   const fetchSources = useCallback(async () => {
     setLoading(true);
@@ -49,18 +68,14 @@ export default function Sources() {
     return addRefetchCallback(fetchSources);
   }, [fetchSources, addRefetchCallback]);
 
-  // Live update if a source is created or modified
   useEffect(() => {
     if (!lastEvent) return;
-    if (lastEvent.event === 'source.created') {
-      fetchSources();
-    }
+    if (lastEvent.event === 'source.created') fetchSources();
   }, [lastEvent, fetchSources]);
 
   async function handleCreate(e) {
     e.preventDefault();
     setFormErr('');
-    setMsg('');
     setSubmitting(true);
     try {
       await apiPost('/api/sources', token, {
@@ -69,11 +84,9 @@ export default function Sources() {
         secretEnvVar: secretEnvVar.trim(),
         downstreamUrl: downstreamUrl.trim() || undefined,
       });
-      setMsg(`Source "${slug}" created successfully.`);
+      addToast(`Source "${slug}" created successfully.`, 'success');
       setShowCreate(false);
-      setSlug('');
-      setSecretEnvVar('');
-      setDownstreamUrl('');
+      setSlug(''); setSecretEnvVar(''); setDownstreamUrl('');
       fetchSources();
     } catch (err) {
       setFormErr(err.friendlyMessage || err.message);
@@ -87,7 +100,7 @@ export default function Sources() {
     const isActive = s.active !== false && !s.disabled;
     try {
       await apiPatch(`/api/sources/${id}`, token, { active: !isActive });
-      setMsg(`Source "${s.slug}" ${isActive ? 'disabled' : 'enabled'}.`);
+      addToast(`Source "${s.slug}" ${isActive ? 'disabled' : 'enabled'}.`, 'info');
       fetchSources();
     } catch (err) {
       setError(`Failed to toggle: ${err.friendlyMessage || err.message}`);
@@ -98,19 +111,21 @@ export default function Sources() {
     try {
       await apiPatch(`/api/sources/${id}`, token, { downstreamUrl: editUrl.trim() });
       setEditingId(null);
-      setMsg('Downstream URL updated.');
+      addToast('Downstream URL updated.', 'success');
       fetchSources();
     } catch (err) {
       setError(`Update failed: ${err.friendlyMessage || err.message}`);
     }
   }
 
-  async function handleDelete(s) {
-    const id = s._id || s.id;
-    if (!window.confirm(`Are you sure you want to delete source "${s.slug}"?`)) return;
+  async function handleDelete() {
+    if (!deleteTarget) return;
+    const id = deleteTarget._id || deleteTarget.id;
+    const name = deleteTarget.slug;
+    setDeleteTarget(null);
     try {
       await apiDel(`/api/sources/${id}`, token);
-      setMsg(`Source "${s.slug}" deleted.`);
+      addToast(`Source "${name}" deleted.`, 'info');
       fetchSources();
     } catch (err) {
       setError(`Delete failed: ${err.friendlyMessage || err.message}`);
@@ -118,11 +133,15 @@ export default function Sources() {
   }
 
   return (
-    <div className="page" id="sources-page">
-      <div className="page-header flex-between">
+    <div className="page page-enter" id="sources-page">
+      <ToastContainer />
+      <div className="flex-between" style={{ marginBottom: '0.5rem' }}>
         <div>
           <h1 className="page-title">Webhook Sources</h1>
-          <p className="page-subtitle">Configure webhook providers, adapters, and downstream endpoints</p>
+          <p className="page-subtitle">
+            Configure webhook providers, adapters, and downstream endpoints.{' '}
+            <InfoTip label="What is a source?" tip="A source represents one webhook provider (e.g. Stripe, GitHub) with its own HMAC secret and ingest endpoint." />
+          </p>
         </div>
         <button
           id="toggle-create-source-btn"
@@ -134,7 +153,6 @@ export default function Sources() {
       </div>
 
       {error && <div className="alert alert-danger" role="alert">{error}</div>}
-      {msg && <div className="alert alert-success" role="status">{msg}</div>}
 
       {showCreate && (
         <div className="card mb-4" id="create-source-card">
@@ -155,7 +173,6 @@ export default function Sources() {
                   required
                 />
               </div>
-
               <div className="form-group">
                 <label className="form-label" htmlFor="source-adapter-select">Adapter</label>
                 <select
@@ -186,7 +203,6 @@ export default function Sources() {
                   required
                 />
               </div>
-
               <div className="form-group">
                 <label className="form-label" htmlFor="source-url-input">Downstream URL</label>
                 <input
@@ -202,22 +218,47 @@ export default function Sources() {
 
             {formErr && <div className="form-error mb-3" role="alert">{formErr}</div>}
 
-            <button
-              id="submit-source-btn"
-              type="submit"
-              className="btn btn-primary"
-              disabled={submitting}
-            >
+            <button id="submit-source-btn" type="submit" className="btn btn-primary" disabled={submitting}>
               {submitting ? 'Registering…' : 'Register Source'}
             </button>
           </form>
         </div>
       )}
 
+      {/* How to connect panel */}
+      <div className="connect-panel card mb-4">
+        <h3>How to connect a webhook provider</h3>
+        <p style={{ marginBottom: '0.75rem', color: 'var(--text-muted)' }}>
+          Point your provider's webhook delivery URL to:
+        </p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+          <code style={{ background: 'var(--surface-2)', padding: '0.3rem 0.5rem', borderRadius: 'var(--radius-sm)', fontSize: '0.8rem' }}>
+            POST /ingest/{'<slug>'}
+          </code>
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={() => copyToClipboard('/ingest/<slug>')}
+            aria-label="Copy endpoint pattern"
+          >
+            Copy
+          </button>
+        </div>
+        <div style={{ fontSize: '0.8rem' }}>
+          <strong>Signature headers by adapter:</strong>
+          <ul style={{ marginTop: '0.4rem', paddingLeft: '1.25rem', lineHeight: 1.7 }}>
+            <li><code>generic-hmac</code>: signature → <code>x-hookmend-signature</code>, timestamp → <code>x-hookmend-timestamp</code></li>
+            <li>GitHub adapter: signature → <code>x-hub-signature-256</code></li>
+          </ul>
+          <p style={{ marginTop: '0.4rem', color: 'var(--text-muted)' }}>
+            The secret is read from the environment variable you configured — it is never displayed here.
+          </p>
+        </div>
+      </div>
+
       {loading ? (
-        <div className="loading-state">Loading sources…</div>
+        <Skeleton lines={4} />
       ) : sources.length === 0 ? (
-        <div className="empty-state">No sources registered yet.</div>
+        <EmptyState title="No sources registered yet." body="Register your first webhook source above to start receiving events." />
       ) : (
         <div className="table-responsive card">
           <table className="table" aria-label="Sources table">
@@ -235,6 +276,7 @@ export default function Sources() {
               {sources.map((s) => {
                 const id = s._id || s.id;
                 const isEditing = editingId === id;
+                const isActive = s.active !== false && !s.disabled;
                 return (
                   <tr key={id}>
                     <td className="font-semibold">{s.slug}</td>
@@ -258,38 +300,29 @@ export default function Sources() {
                           <button
                             className="btn btn-ghost btn-sm ml-2"
                             onClick={() => { setEditingId(id); setEditUrl(s.downstreamUrl || ''); }}
+                            aria-label={`Edit downstream URL for ${s.slug}`}
                           >
-                            ✏️
+                            Edit
                           </button>
                         </span>
                       )}
                     </td>
                     <td>
-                      {(() => {
-                        const isActive = s.active !== false && !s.disabled;
-                        return (
-                          <span className={`badge ${isActive ? 'badge-success' : 'badge-danger'}`}>
-                            {isActive ? 'Active' : 'Disabled'}
-                          </span>
-                        );
-                      })()}
+                      <span className={`badge ${isActive ? 'badge-success' : 'badge-danger'}`}>
+                        {isActive ? 'Active' : 'Disabled'}
+                      </span>
                     </td>
                     <td className="text-right">
                       <div className="flex gap-2 justify-end">
-                        {(() => {
-                          const isActive = s.active !== false && !s.disabled;
-                          return (
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              onClick={() => handleToggleDisabled(s)}
-                            >
-                              {isActive ? 'Disable' : 'Enable'}
-                            </button>
-                          );
-                        })()}
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => handleToggleDisabled(s)}
+                        >
+                          {isActive ? 'Disable' : 'Enable'}
+                        </button>
                         <button
                           className="btn btn-danger btn-sm"
-                          onClick={() => handleDelete(s)}
+                          onClick={() => setDeleteTarget(s)}
                         >
                           Delete
                         </button>
@@ -301,6 +334,16 @@ export default function Sources() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title={`Delete source "${deleteTarget.slug}"?`}
+          body="This will permanently remove the source and cannot be undone. Events already received will remain in the system."
+          confirmLabel="Delete"
+          onConfirm={handleDelete}
+          onCancel={() => setDeleteTarget(null)}
+        />
       )}
     </div>
   );

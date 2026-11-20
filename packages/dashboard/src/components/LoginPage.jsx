@@ -3,8 +3,9 @@
  * Asks for admin token at runtime. Never stores to localStorage.
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { REPO_URL } from '../constants.js';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -12,6 +13,10 @@ export default function LoginPage() {
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    document.title = 'Hookmend — Sign In';
+  }, []);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -22,7 +27,6 @@ export default function LoginPage() {
     setLoading(true);
     setError('');
     try {
-      // Quick auth check
       const res = await fetch(
         `${import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000'}/api/stats`,
         { headers: { Authorization: `Bearer ${value.trim()}` } }
@@ -44,7 +48,7 @@ export default function LoginPage() {
     <main className="login-page" aria-label="Login">
       <div className="login-card">
         <h1 className="login-logo">Hookmend</h1>
-        <p className="login-sub">Webhook drift monitoring</p>
+        <p className="login-sub">Self-healing webhook gateway — catch schema drift before it breaks your app.</p>
 
         <form onSubmit={handleSubmit} aria-label="Login form">
           <div className="form-group">
@@ -73,17 +77,33 @@ export default function LoginPage() {
             </label>
           </div>
 
+          <p className="text-xs text-muted" style={{ marginBottom: '1rem', lineHeight: 1.5 }}>
+            Your token is kept only in memory for this session (or this tab if you tick Remember). It is never sent to third parties or written to localStorage.
+          </p>
+
           {error && <p className="form-error" role="alert">{error}</p>}
 
           <button
             id="login-btn"
             type="submit"
             className="btn btn-primary w-full"
-            style={{ marginTop: '.5rem' }}
+            style={{ marginTop: '.25rem' }}
             disabled={loading}
           >
             {loading ? 'Connecting…' : 'Sign In'}
           </button>
+
+          <div style={{ marginTop: '1.25rem', textAlign: 'center' }}>
+            <a
+              href={`${REPO_URL}#quickstart`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs text-muted"
+              style={{ textDecoration: 'underline' }}
+            >
+              See the quickstart in the README →
+            </a>
+          </div>
         </form>
       </div>
     </main>

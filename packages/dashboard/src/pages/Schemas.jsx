@@ -1,6 +1,6 @@
 /**
  * src/pages/Schemas.jsx — (D46)
- * Lists schemas, shows active versions, schema viewer, and create new schema form.
+ * Lists schemas, shows active versions as a timeline, schema viewer, and create new schema form.
  * NEVER renders payload or headers.
  */
 
@@ -8,6 +8,10 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSse } from '../context/SseContext.jsx';
 import { apiGet, apiPost, asList } from '../api/client.js';
+import Skeleton from '../components/shared/Skeleton.jsx';
+import EmptyState from '../components/shared/EmptyState.jsx';
+import InfoTip from '../components/shared/InfoTip.jsx';
+import CodeBlock from '../components/shared/CodeBlock.jsx';
 
 export default function Schemas() {
   const { token } = useAuth();
@@ -28,6 +32,10 @@ export default function Schemas() {
   const [createMsg, setCreateMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    document.title = 'Hookmend — Schemas';
+  }, []);
+
   const fetchData = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -39,15 +47,15 @@ export default function Schemas() {
       const list = asList(schemaData, 'schemas', '/api/schemas');
       setSchemas(list);
       setSources(asList(sourceData, 'sources', '/api/sources'));
-      if (list.length > 0 && !selectedSchema) {
-        setSelectedSchema(list[0]);
+      if (list.length > 0) {
+        setSelectedSchema((prev) => (prev ? list.find((s) => (s._id || s.id) === (prev._id || prev.id)) || list[0] : list[0]));
       }
     } catch (e) {
       setError(e.friendlyMessage || e.message);
     } finally {
       setLoading(false);
     }
-  }, [token, selectedSchema]);
+  }, [token]);
 
   useEffect(() => {
     fetchData();
@@ -100,12 +108,23 @@ export default function Schemas() {
     }
   }
 
+  // Group schemas by eventType + sourceId to show version timeline
+  const groupedSchemas = schemas.reduce((acc, sc) => {
+    const key = `${sc.sourceId || 'default'}:${sc.eventType}`;
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(sc);
+    return acc;
+  }, {});
+
   return (
-    <div className="page" id="schemas-page">
-      <div className="page-header flex-between">
+    <div className="page page-enter" id="schemas-page">
+      <div className="flex-between" style={{ marginBottom: '0.5rem' }}>
         <div>
           <h1 className="page-title">Event Schemas</h1>
-          <p className="page-subtitle">Active JSON Schema contracts per source and event type</p>
+          <p className="page-subtitle">
+            Active JSON Schema contracts per source and event type.{' '}
+            <InfoTip label="What is a schema?" tip="JSON Schema Draft-07 contracts used to validate incoming webhooks. Incompatible payloads are automatically quarantined for operator review." />
+          </p>
         </div>
         <button
           id="toggle-create-schema-btn"
@@ -182,14 +201,18 @@ export default function Schemas() {
       )}
 
       {loading ? (
-        <div className="loading-state">Loading schemas…</div>
+        <Skeleton lines={4} label="Loading schemas…" />
       ) : schemas.length === 0 ? (
-        <div className="empty-state">No schemas registered yet.</div>
+        <EmptyState
+          title="No schemas registered yet."
+          body="Add a schema definition above or wait for automatic baseline synthesis on ingest."
+          action={{ label: '+ Register Schema', onClick: () => setShowCreate(true) }}
+        />
       ) : (
         <div className="grid-sidebar-layout">
           <div className="card">
             <h2 className="card-title mb-2">Schemas ({schemas.length})</h2>
-            <div className="schema-list">
+            <div className="schema-list" style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
               {schemas.map((sc) => {
                 const isSelected = selectedSchema?._id === sc._id;
                 return (
@@ -197,10 +220,21 @@ export default function Schemas() {
                     key={sc._id || sc.id}
                     className={`list-item clickable ${isSelected ? 'active' : ''}`}
                     onClick={() => setSelectedSchema(sc)}
+                    style={{
+                      padding: '0.65rem 0.85rem',
+                      borderRadius: 'var(--radius-sm)',
+                      background: isSelected ? 'var(--surface-2)' : 'transparent',
+                      borderLeft: isSelected ? '3px solid var(--accent)' : '3px solid transparent',
+                      cursor: 'pointer',
+                    }}
                   >
                     <div className="font-semibold text-sm">{sc.eventType}</div>
-                    <div className="text-xs text-muted">
-                      Source: {sc.sourceId?.slice(-6) || '—'} · v{sc.version} · {sc.active ? 'Active' : 'Inactive'}
+                    <div className="text-xs text-muted" style={{ marginTop: '0.2rem' }}>
+                      Source: {sc.sourceId?.slice?.(-6) || '—'} · v{sc.version} · {sc.active ? (
+                        <span className="badge badge-delivered" style={{ fontSize: '0.65rem', padding: '0.1rem 0.4rem' }}>Active</span>
+                      ) : (
+                        <span className="badge" style={{ fontSize: '0.65rem', padding: '0.1rem 0.4rem' }}>Inactive</span>
+                      )}
                     </div>
                   </div>
                 );
@@ -213,18 +247,51 @@ export default function Schemas() {
               <div>
                 <div className="flex-between mb-3">
                   <div>
-                    <h2 className="card-title">{selectedSchema.eventType}</h2>
+                    <h2 className="card-title" style={{ marginBottom: '0.25rem' }}>{selectedSchema.eventType}</h2>
                     <span className="text-xs text-muted">
-                      ID: {selectedSchema._id} · Version: v{selectedSchema.version} · {selectedSchema.active ? 'Active' : 'Inactive'}
+                      ID: {selectedSchema._id} · Version: v{selectedSchema.version} · {selectedSchema.active ? (
+                        <span className="badge badge-delivered" style={{ fontSize: '0.65rem' }}>Active</span>
+                      ) : (
+                        <span className="badge" style={{ fontSize: '0.65rem' }}>Inactive</span>
+                      )}
                     </span>
                   </div>
                 </div>
 
+                {/* Version Timeline */}
+                <div style={{ marginBottom: '1.25rem', padding: '0.75rem', background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
+                  <div className="text-xs font-semibold text-muted uppercase" style={{ marginBottom: '0.5rem' }}>
+                    Version Timeline
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <span className="badge badge-delivered">v{selectedSchema.version}</span>
+                      <span className="text-xs">
+                        {selectedSchema.active ? 'Current active version' : 'Inactive version'}
+                      </span>
+                    </div>
+                    {selectedSchema.createdAt && (
+                      <span className="text-xs text-muted">
+                        Created: {new Date(selectedSchema.createdAt).toLocaleString()}
+                      </span>
+                    )}
+                    {selectedSchema.activatedAt && (
+                      <span className="text-xs text-muted">
+                        Activated: {new Date(selectedSchema.activatedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
                 <div className="mb-2">
-                  <span className="text-xs font-semibold uppercase text-muted">Schema Definition</span>
-                  <pre className="code-block mt-1">
-                    {JSON.stringify(selectedSchema.schema, null, 2)}
-                  </pre>
+                  <div className="text-xs font-semibold uppercase text-muted" style={{ marginBottom: '0.5rem' }}>
+                    Schema Definition (Draft-07)
+                  </div>
+                  <CodeBlock
+                    code={selectedSchema.schema}
+                    language="json"
+                    label={`${selectedSchema.eventType} (v${selectedSchema.version})`}
+                  />
                 </div>
               </div>
             ) : (

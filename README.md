@@ -340,7 +340,7 @@ The project incorporates comprehensive unit, integration, chaos, and load testin
 2. **In-Memory SSE Subscriber Hub**: The Server-Sent Events hub runs in-memory per API server process without a shared Redis Pub/Sub backplane. Horizontal API scaling requires an external broadcast adapter.
 3. **No SSE Server-Side Replay Buffer**: Disconnected SSE clients must trigger state resynchronization upon reconnection; historical broadcast frames are not buffered in Redis.
 4. **Static Administrative Bearer Token**: Authentication uses a shared static bearer token rather than fine-grained role-based access control (RBAC) or multi-tenant JWTs.
-5. **DNS Rebinding Exposure**: Downstream destination URL validation checks private IP ranges at configuration time but does not pin DNS lookups during downstream HTTP dispatch.
+5. **Downstream Delivery DNS Pinning & Redirect Policy**: Worker downstream HTTP delivery mitigates DNS rebinding via connect-time DNS pinning (`undici.Agent` custom lookup) and connect-time IP validation (`isBlockedAddress`), blocking private, loopback, link-local, and cloud metadata ranges in production. HTTP 3xx redirects are rejected without following (`DOWNSTREAM_REDIRECT`), and embedded userinfo/non-HTTP schemes are rejected (`DOWNSTREAM_BLOCKED`). Pinning applies specifically to the worker's delivery path; local development and test runners permit loopback when `NODE_ENV !== 'production'` or `ALLOW_PRIVATE_DOWNSTREAM=true`.
 6. **Free-Tier Assumptions**: Defaults and connection pools are tailored for MongoDB Atlas M0 (500 max connections) and Gemini Free Tier rate limits.
 7. **CI Status**: Master branch GitHub Actions CI verified passing.
 
@@ -390,7 +390,7 @@ Tracked development goals from `docs/SPEC.md`:
 - [x] Phase 4: Chaos testing suite (C1–C7), performance load benchmarks, CI automation.
 - [ ] Distributed Leader Election: Implement Redis-based distributed locking (Redlock) for multi-worker reconciliation.
 - [ ] Redis Pub/Sub SSE Fan-out: Enable multi-instance API horizontal scaling with cross-node broadcast.
-- [ ] Downstream DNS Pinning: Implement custom HTTP Agent to pin DNS resolutions and mitigate DNS rebinding.
+- [x] Downstream DNS Pinning: Mitigate DNS rebinding and enforce redirect blocking in worker downstream HTTP delivery path.
 - [ ] Upgrade Dashboard to React Router v7: Eliminate moderate dependency advisories.
 
 ---

@@ -984,6 +984,7 @@ hookmend/
 6. **Single-Worker Reconciliation Instance:** Background reconciliation assumes a single worker instance polling MongoDB (no distributed leader election). Production multi-instance deployments require leader election (e.g. Redlock or MongoDB lease locks) to prevent redundant enqueueing.
 7. **At-Least-Once Delivery Contract:** Downstream delivery guarantees at-least-once delivery; downstream webhook receivers must implement deduplication using the provided `x-hookmend-event-id` header.
 8. **React Router Dependency Advisories:** `npm audit --omit=dev --audit-level=high` passes with 0 high/critical issues after `npm audit fix`. Two moderate-severity advisories remain in `react-router` / `react-router-dom` 6.x (GHSA-wrjc-x8rr-h8h6: Link redirect via backslash bypass; GHSA-337j-9hxr-rhxg: arbitrary constructor injection in SSR hydration). Fixing them requires a breaking major upgrade to v7 (`npm audit fix --force`). Since the Hookmend dashboard is served as a client-side SPA static bundle with no SSR hydration and no user-supplied redirect links, there is no exploitable surface in this application. Upgrade to react-router-dom v7 is tracked as a future milestone.
+9. **Downstream Delivery Scope for DNS Pinning:** Downstream delivery enforces connect-time DNS pinning and IP range validation via `undici.Agent` custom lookup, mitigating DNS rebinding and SSRF in production. Redirects are rejected without following (`DOWNSTREAM_REDIRECT`). This pinning applies specifically to the worker's delivery path; development and test environments allow loopback when `NODE_ENV !== 'production'` or `ALLOW_PRIVATE_DOWNSTREAM=true`.
 
 
 ---
@@ -1106,7 +1107,7 @@ Event Type:
 
 ---
 
-## 22. Phase 4 Decision Log (D49-D56)
+## 22. Phase 4 Decision Log (D49-D57)
 
 - **D49**: BullMQ Worker knobs (`WORKER_LOCK_DURATION_MS`, `WORKER_STALLED_INTERVAL_MS`, `WORKER_MAX_STALLED_COUNT`) made configurable via environment variables. Defaults equal BullMQ's own defaults (30000ms, 30000ms, 1). Chaos runner uses shortened values (4000ms, 2000ms, 3) to allow stall detection within seconds in tests.
 
@@ -1132,6 +1133,13 @@ Event Type:
   - `integration` job: docker services for mongo:7 + redis:7, health polls, exit tests phases 1-3b, chaos `--ci --only C1,C2,C4`.
 
 - **D56**: `npm audit --omit=dev --audit-level=high` finds 1 high-severity CVE in `react-router-dom 6.x` (GHSA-wrjc-x8rr-h8h6, GHSA-337j-9hxr-rhxg). The fix requires a breaking v6→v7 upgrade. The dashboard is a static bundle with no server-side rendering; these vulns have no reachable server-side path in this self-hosted webhook relay. CI uses `--audit-level=critical` as a deviation. Upgrade to react-router-dom v7 is tracked as a follow-up issue.
+
+- **D57**: Downstream DNS Pinning, SSRF Defense & Redirect Policy:
+  - **Connect-time IP Validation**: `isBlockedAddress(ip, { production, allowPrivate })` blocks IPv4 loopback (`127.0.0.0/8`), RFC1918 private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local / cloud metadata (`169.254.0.0/16`), unspecified (`0.0.0.0`), IPv6 loopback (`::1`), IPv6 unique local (`fc00::/7`), IPv6 link-local (`fe80::/10`), and IPv4-mapped IPv6 equivalents (e.g., `::ffff:127.0.0.1`, `::ffff:169.254.169.254`). Cloud metadata hostname `metadata.google.internal` is blocked unconditionally.
+  - **Connect Lookup Pinning**: Worker downstream delivery creates an `undici.Agent` with a custom `connect.lookup` function. When resolving the destination hostname, it resolves all addresses, verifies that none match `isBlockedAddress`, and passes only the validated address to the socket connection callback, binding the TCP socket directly to the validated IP and mitigating DNS-rebinding (TOCTOU) attacks.
+  - **Redirect Policy**: Dispatch sets `redirect: 'manual'`. Any 3xx redirect response is treated as a non-retryable failure with error code `DOWNSTREAM_REDIRECT`, preventing attackers from bouncing requests to internal network locations. The connection never follows the `Location` header.
+  - **Error Codes and Data Scrubbing**: Blocked destination addresses, embedded user credentials (`user:pass@host`), and non-http(s) schemes fail with non-retryable code `DOWNSTREAM_BLOCKED`. Events immediately transition to `dead` status, setting `lastError.code` to `DOWNSTREAM_BLOCKED` or `DOWNSTREAM_REDIRECT`. The `lastError.message` is sanitized to prevent leaking internal IPs, hostnames, or credentials. DNS resolution failures (`ENOTFOUND`, `EAI_AGAIN`) remain retryable network errors (`DOWNSTREAM_NETWORK`).
+  - **Dev & Test Environments**: In non-production environments (`NODE_ENV !== 'production'`) or when `ALLOW_PRIVATE_DOWNSTREAM=true`, loopback destinations (`127.0.0.1`, `localhost`) are permitted so that integration, exit tests, and chaos suites can communicate with local receivers.
 
 ## 23. Chaos and Performance Test Infrastructure (Phase 4)
 

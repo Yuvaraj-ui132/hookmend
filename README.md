@@ -9,12 +9,12 @@ A webhook gateway that verifies, stores, validates, and delivers webhooks while 
 
 ## Highlights
 
-- **374 automated tests (`34` files)** passing locally via `npm test` (`Node.js >= 20`, Vitest, in-memory MongoDB/HTTP/component suites).
-- **7/7 Docker chaos scenarios passing** on commit `dc1bf74` (worker `SIGKILL` recovery, Redis stop and `FLUSHALL` recovery, 100-way concurrent dedup, downstream `503` retries and dead-letter requeue, AI `429` fallback).
-- **7,045/7,045 events accepted and delivered (`0` errors, `0` dead)** up to `100` RPS in staged load tests on commit `f1a215d` (`499.7` events/min baseline, `2,030 ms` queue drain).
-- **Raw-body HMAC ingest:** Timing-safe `HMAC-SHA256` signature verification (`crypto.timingSafeEqual`), timestamp replay guard, and MongoDB compound unique deduplication (`(sourceId, eventId)`, `E11000`) before returning `HTTP 200`.
-- **At-least-once delivery & SSRF defense:** BullMQ retries with exponential backoff, `x-hookmend-event-id` consumer dedup headers, connect-time DNS pinning via `undici.Agent` (`isBlockedAddress`), and manual redirect rejection.
-- **Human-approved schema fixes:** Quarantines drifted payloads instead of dropping them or returning `4xx`, generates value-free structural diffs and candidate schemas (plus optional redacted Gemini synthesis), runs in-memory replay checks, and promotes approved schemas in a MongoDB transaction.
+- **381 automated Vitest tests across 34 files** pass locally via `npm test` without requiring Docker.
+- **7 of 7 Docker chaos scenarios** pass on commit dc1bf74, recovering from worker kills, Redis downtime and flushes, 100-way dedup races, downstream 503s, and AI rate limits.
+- **7,045 of 7,045 load-test events** were accepted and delivered with 0 errors and 0 dead letters up to 100 RPS on commit f1a215d.
+- **2 ingest guards run before HTTP 200:** timing-safe raw-body HMAC-SHA256 signature verification with replay timestamps and compound unique deduplication in MongoDB.
+- **5 delivery retries** execute with exponential backoff, consumer dedup headers, connect-time DNS pinning, and strict redirect blocking.
+- **1 human approval step gates every schema update:** drifted payloads enter quarantine, structural diffs strip PII, candidate schemas replay up to 1,000 events in memory, and schema promotion runs inside a MongoDB transaction.
 
 <!-- demo: add docs/media/demo.gif here -->
 
@@ -59,37 +59,37 @@ Run the interactive walkthrough locally (the recorded walkthrough GIF will be sa
 
 ```mermaid
 graph TB
-    subgraph External [External Webhook Producers]
-        GH[GitHub Webhooks]
-        SIM[Webhook Simulator]
+    subgraph External ["External Webhook Producers"]
+        GH["GitHub Webhooks"]
+        SIM["Webhook Simulator"]
     end
 
-    subgraph GatewayAPI [Gateway API - Express 5]
-        RL[express-rate-limit]
-        RAW[Raw Body Buffer Parser]
-        ADAPT[Provider Adapters: github / generic-hmac]
-        ING[POST /ingest/:sourceSlug]
-        ADMIN[Admin REST API: /api/*]
-        SSE_HUB[Shared ChangeStream SSE Hub]
+    subgraph GatewayAPI ["Gateway API - Express 5"]
+        RL["express-rate-limit"]
+        RAW["Raw Body Buffer Parser"]
+        ADAPT["Provider Adapters: github / generic-hmac"]
+        ING["POST /ingest/:sourceSlug"]
+        ADMIN["Admin REST API: /api/*"]
+        SSE_HUB["Shared ChangeStream SSE Hub"]
     end
 
-    subgraph Queues [Redis / BullMQ]
-        Q_PROC[process-event queue]
-        Q_DRIFT[analyze-drift queue]
+    subgraph Queues ["Redis / BullMQ"]
+        Q_PROC["process-event queue"]
+        Q_DRIFT["analyze-drift queue"]
     end
 
-    subgraph Workers [Async Background Workers]
-        PEW[process-event worker: Ajv validate & DNS-pinned delivery]
-        ADW[analyze-drift worker: diff, baseline/Gemini proposal, replay]
-        RECON[Reconciliation Loop]
-        DLH[Failed Hook / Dead-Letter Handler]
+    subgraph Workers ["Async Background Workers"]
+        PEW["process-event worker: Ajv validate & DNS-pinned delivery"]
+        ADW["analyze-drift worker: diff, baseline/Gemini proposal, replay"]
+        RECON["Reconciliation Loop"]
+        DLH["Failed Hook / Dead-Letter Handler"]
     end
 
-    subgraph Downstream [Downstream Consumers]
-        TARGET[Target Webhook Endpoint]
+    subgraph Downstream ["Downstream Consumers"]
+        TARGET["Target Webhook Endpoint"]
     end
 
-    subgraph Storage [MongoDB Replica Set]
+    subgraph Storage ["MongoDB Replica Set"]
         COL_SRC[(sources)]
         COL_EVT[(events - TTL on expireAt)]
         COL_SCH[(schemas - partial active index)]
@@ -97,38 +97,38 @@ graph TB
         COL_AUDIT[(audit_log)]
     end
 
-    subgraph Frontend [Operator Dashboard]
-        UI[React 18 + Vite 5 SPA]
+    subgraph Frontend ["Operator Dashboard"]
+        UI["React 18 + Vite 5 SPA"]
     end
 
-    GH -->|POST raw body + x-hub-signature-256| RL
-    SIM -->|POST raw body + x-gateway-signature| RL
+    GH -->|"POST raw body + x-hub-signature-256"| RL
+    SIM -->|"POST raw body + x-gateway-signature"| RL
     RL --> RAW
     RAW --> ADAPT
     ADAPT --> ING
-    ING -->|1. Lookup source| COL_SRC
-    ING -->|2. Insert event, catch E11000| COL_EVT
-    ING -->|3. Enqueue job| Q_PROC
-    ING -->|4. Return 200 OK| External
+    ING -->|"1. Lookup source"| COL_SRC
+    ING -->|"2. Insert event, catch E11000"| COL_EVT
+    ING -->|"3. Enqueue job"| Q_PROC
+    ING -->|"4. Return 200 OK"| External
 
     Q_PROC --> PEW
-    PEW -->|Fetch active schema| COL_SCH
-    PEW -->|Validation OK: HTTP POST, no 3xx redirect| TARGET
-    PEW -->|Validation Drift: status quarantined| COL_EVT
-    PEW -->|Enqueue drift analysis| Q_DRIFT
-    PEW -->|Max Attempts / Blocked URL| DLH
-    DLH -->|status: dead + expireAt| COL_EVT
+    PEW -->|"Fetch active schema"| COL_SCH
+    PEW -->|"Validation OK: HTTP POST, no 3xx redirect"| TARGET
+    PEW -->|"Validation Drift: status quarantined"| COL_EVT
+    PEW -->|"Enqueue drift analysis"| Q_DRIFT
+    PEW -->|"Max Attempts / Blocked URL"| DLH
+    DLH -->|"status: dead + expireAt"| COL_EVT
 
     Q_DRIFT --> ADW
-    ADW -->|Read quarantined events & run replay| COL_EVT
-    ADW -->|Insert proposal| COL_PROP
+    ADW -->|"Read quarantined events & run replay"| COL_EVT
+    ADW -->|"Insert proposal"| COL_PROP
 
-    ADMIN -->|Approve proposal, replay & requeue| Storage
-    RECON -->|Poll received, requeue_pending & stale jobs| Q_PROC
+    ADMIN -->|"Approve proposal, replay & requeue"| Storage
+    RECON -->|"Poll received, requeue_pending & stale jobs"| Q_PROC
 
-    Storage -.->|ChangeStream| SSE_HUB
-    SSE_HUB -->|SSE Stream| UI
-    UI -->|Admin Actions| ADMIN
+    Storage -.->|"ChangeStream"| SSE_HUB
+    SSE_HUB -->|"SSE Stream"| UI
+    UI -->|"Admin Actions"| ADMIN
 ```
 
 ### Component Summary
@@ -194,51 +194,20 @@ Open [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_
 
 ## Configuration
 
-All configuration is read from environment variables. Defaults in `.env.example`:
+Essential environment variables for getting started (see [`docs/CONFIG.md`](docs/CONFIG.md) and [`.env.example`](.env.example) for the complete reference):
 
 | Environment Variable | Default Value | Description |
 | --- | --- | --- |
 | `MONGODB_URI` | `mongodb://localhost:27017/hookmend?directConnection=true` | MongoDB connection URI (replica set required for ChangeStreams). |
-| `PORT` | `3000` | HTTP listen port for the Gateway API. |
-| `NODE_ENV` | `development` | Runtime environment (`development`, `production`, `test`). |
-| `MAX_BODY_SIZE` | `524288` | Ingest body size limit in bytes (512 KB). |
-| `TIMESTAMP_TOLERANCE_SECONDS` | `300` | Maximum allowed skew for incoming request timestamps (seconds). |
-| `INGEST_RATE_LIMIT_MAX` | `100` | Maximum ingest requests per window per client. |
-| `INGEST_RATE_LIMIT_WINDOW_MS` | `60000` | Duration for ingest rate limiter window (ms). |
-| `EVENT_TTL_DAYS` | `14` | Retention period for `delivered` and `dead` events (days). |
-| `LOG_LEVEL` | `info` | Pino log level (`debug`, `info`, `warn`, `error`). |
-| `GITHUB_WEBHOOK_SECRET` | `change-me` | Shared HMAC secret for GitHub webhook verification. |
-| `SIM_WEBHOOK_SECRET` | `change-me` | Shared HMAC secret for synthetic webhook simulator. |
 | `REDIS_URL` | `redis://localhost:6379` | Redis connection URL for BullMQ. |
-| `QUEUE_PREFIX` | `hookmend` | Key prefix for BullMQ Redis queues. |
-| `WORKER_CONCURRENCY` | `5` | Concurrent event jobs per worker process. |
-| `PROCESS_EVENT_ATTEMPTS` | `5` | Maximum delivery retry attempts. |
-| `PROCESS_EVENT_BACKOFF_BASE_MS` | `1000` | Initial exponential backoff delay (ms). |
-| `PROCESS_EVENT_BACKOFF_MAX_MS` | `30000` | Maximum backoff delay cap (ms). |
-| `DOWNSTREAM_TIMEOUT_MS` | `10000` | Downstream HTTP request timeout (ms). |
-| `RECONCILE_INTERVAL_MS` | `300000` | Periodic reconciliation scan interval (ms). |
-| `RECONCILE_MIN_AGE_MS` | `60000` | Minimum event age before reconciliation (ms). |
-| `RECONCILE_BATCH` | `500` | Batch size for reconciliation queries. |
-| `STALE_JOB_THRESHOLD_MS` | `300000` | Age threshold to re-enqueue stuck in-flight jobs (ms). |
-| `ADMIN_API_TOKEN` | `change-me` | Bearer token for administrative REST and SSE endpoints. |
-| `ENABLE_AI` | `false` | Enable Google Gemini schema proposals (`false` uses baseline only). |
-| `GEMINI_API_KEY` | *(empty string)* | Google Gen AI API key. |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Configurable Gemini model ID for schema analysis (`ENABLE_AI=true`). |
-| `GEMINI_RPM_LIMIT` | `10` | Gemini API request-per-minute throttle. |
-| `GEMINI_RPD_LIMIT` | `100` | Gemini API request-per-day throttle. |
-| `MAX_SCHEMA_BYTES` | `102400` | Maximum byte size for JSON schemas. |
-| `REPLAY_MAX_EVENTS` | `1000` | Cap on quarantined events replayed per schema check. |
-| `SSE_HEARTBEAT_MS` | `25000` | Interval between SSE heartbeat comments (ms). |
-| `MAX_SSE_CLIENTS` | `20` | Maximum concurrent SSE dashboard clients. |
-| `DASHBOARD_ORIGINS` | `http://localhost:5173` | Allowed CORS origins for admin routes. |
-| `ENABLE_SIMULATOR_API` | `false` | Enable `POST /api/simulate` for dashboard demo dispatch. |
-| `SIMULATOR_SOURCES` | `sim-payments` | Comma-separated source slugs allowed for `/api/simulate`. |
+| `ADMIN_API_TOKEN` | `change-me` | Bearer token for administrative REST and SSE endpoints (min 24 chars in production). |
+| `ENABLE_SIMULATOR_API` | `false` | Enable `POST /api/simulate` for the dashboard Simulator and Guided Demo. |
+| `ENABLE_AI` | `false` | Enable Google Gemini schema proposals (`false` uses deterministic baseline only). |
+| `GEMINI_API_KEY` | *(empty string)* | Google Gen AI API key (required when `ENABLE_AI=true`). |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model ID used for redacted schema proposals. |
 | `ALLOW_PRIVATE_DOWNSTREAM` | `false` | Allow loopback/private IPs downstream (development/test only). |
-| `WORKER_LOCK_DURATION_MS` | `30000` | BullMQ worker lock duration (ms). |
-| `WORKER_STALLED_INTERVAL_MS` | `30000` | BullMQ worker stalled check interval (ms). |
-| `WORKER_MAX_STALLED_COUNT` | `1` | Maximum stalled counts before failure. |
 
-> `GEMINI_MODEL` is configurable in `.env` (defaults to `gemini-3.8-flash`).
+> `GEMINI_MODEL` is configurable in `.env` (defaults to `gemini-3.8-flash`). See [`docs/CONFIG.md`](docs/CONFIG.md) for queue, retry, reconciliation, SSE, and rate-limit variables.
 
 ---
 
@@ -248,7 +217,7 @@ No linter script is configured in `package.json`. GitHub Actions (`.github/workf
 
 | Command | Scope | What It Verifies |
 | --- | --- | --- |
-| `npm test` | **34 files, 374 tests** (Vitest, no Docker needed) | `api` (`11` files), `common` (`10` files), `dashboard` (`7` files), `worker` (`6` files): HMAC adapters, routes, contract checks, diff/baseline/replay, SSRF URL & DNS pinning, reconciliation, UI components, zero-payload DOM scan. |
+| `npm test` | **34 files, 381 tests** (Vitest, no Docker needed) | `api` (`11` files), `common` (`10` files), `dashboard` (`7` files), `worker` (`6` files): HMAC adapters, routes, contract checks, diff/baseline/replay, SSRF URL & DNS pinning, reconciliation, UI components, zero-payload DOM scan. |
 | `npm run build:dashboard` | Vite build (`packages/dashboard`) | Production bundle build of the React 18 SPA. |
 | `npm audit --omit=dev --audit-level=high` | Production dependencies | Fails only on high/critical runtime advisories (exits `0`). |
 | `npm run exit-test:phase1` | Integration (Docker required) | Raw-body HMAC verification, MongoDB persistence, dedup. |
@@ -354,7 +323,7 @@ From local runs of `npm audit --omit=dev --audit-level=high` and `npm audit`:
 │   ├── dashboard/               # React 18 + Vite 5 + React Router 6 operator SPA
 │   ├── simulator/               # Synthetic HMAC webhook sender & mock receiver
 │   └── worker/                  # BullMQ event/drift workers, DNS-pinned delivery, reconciler, chaos/load scripts
-├── docs/                        # SPEC.md, PROGRESS.md, CHAOS.md, PERF.md
+├── docs/                        # SPEC.md, CONFIG.md, CHAOS.md, PERF.md, media/
 ├── package.json                 # npm workspaces root
 ├── CONTRIBUTING.md
 ├── LICENSE

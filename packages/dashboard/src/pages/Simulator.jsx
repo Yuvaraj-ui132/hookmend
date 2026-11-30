@@ -14,7 +14,6 @@ import InfoTip from '../components/shared/InfoTip.jsx';
 
 const DRIFT_PRESETS = [
   { value: 'none', label: 'none (Valid baseline payment event)' },
-  { value: 'added_field', label: 'added_field (extra unmapped field "taxId")' },
   { value: 'add_currency', label: 'add_currency (extra unmapped field "currency")' },
   { value: 'amount_string', label: 'amount_string ("amount" sent as string instead of integer)' },
   { value: 'remove_utr', label: 'remove_utr (required "utr" field omitted)' },
@@ -31,8 +30,7 @@ export default function Simulator() {
 
   // Form fields
   const [sourceId, setSourceId] = useState('');
-  const [eventType, setEventType] = useState('payment.succeeded');
-  const [driftPreset, setDriftPreset] = useState('added_field');
+  const [drift, setDrift] = useState('add_currency');
   const [count, setCount] = useState(1);
   const [simulating, setSimulating] = useState(false);
   const [results, setResults] = useState([]);
@@ -48,7 +46,8 @@ export default function Simulator() {
       const list = asList(data, 'sources', '/api/sources');
       setSources(list);
       if (list.length > 0) {
-        setSourceId((prev) => prev || list[0]._id || list[0].id);
+        const preferred = list.find((s) => s.slug === 'sim-payments') || list[0];
+        setSourceId((prev) => prev || preferred._id || preferred.id);
       }
     } catch (e) {
       setError(e.friendlyMessage || e.message);
@@ -74,24 +73,30 @@ export default function Simulator() {
     const sourceSlug = selectedSource?.slug || 'sim-payments';
 
     try {
+      const numCount = Number(count) || 1;
       const payload = {
-        sourceId,
         sourceSlug,
-        eventType: eventType.trim(),
-        driftPreset,
-        drift: driftPreset === 'added_field' ? 'add_currency' : driftPreset,
-        count: Number(count) || 1,
+        drift,
+        count: numCount,
         duplicates: 0,
       };
       const res = await apiPost('/api/simulate', token, payload);
+      const sent = res?.sent ?? numCount;
+      const accepted = res?.accepted ?? 0;
+      const deduplicated = res?.deduplicated ?? 0;
+      const statuses = res?.statuses || {};
+      const statusSummary = Object.entries(statuses)
+        .map(([code, n]) => `HTTP ${code} × ${n}`)
+        .join(', ') || '-';
       const newResult = {
         timestamp: new Date().toLocaleTimeString(),
         sourceSlug,
-        eventType: eventType.trim(),
-        driftPreset,
-        eventId: res.eventId || `${res.accepted ?? 1} accepted`,
-        status: res.status || (res.accepted > 0 ? 'accepted' : 'sent'),
-        success: true,
+        drift,
+        sent,
+        accepted,
+        deduplicated,
+        statusSummary,
+        status: accepted > 0 ? 'received' : 'failed',
       };
       setResults((prev) => [newResult, ...prev].slice(0, 50));
     } catch (err) {
@@ -139,14 +144,13 @@ export default function Simulator() {
             </div>
 
             <div className="form-group mb-3">
-              <label className="form-label" htmlFor="sim-event-type-input">Event Type</label>
+              <label className="form-label" htmlFor="sim-event-type-input">Payload Event</label>
               <input
                 id="sim-event-type-input"
                 className="form-input"
                 type="text"
-                value={eventType}
-                onChange={(e) => setEventType(e.target.value)}
-                required
+                value="payment.created"
+                readOnly
               />
             </div>
 
@@ -158,8 +162,8 @@ export default function Simulator() {
               <select
                 id="sim-drift-select"
                 className="form-input"
-                value={driftPreset}
-                onChange={(e) => setDriftPreset(e.target.value)}
+                value={drift}
+                onChange={(e) => setDrift(e.target.value)}
               >
                 {DRIFT_PRESETS.map((p) => (
                   <option key={p.value} value={p.value}>
@@ -206,18 +210,25 @@ export default function Simulator() {
                   <tr>
                     <th>Time</th>
                     <th>Source</th>
-                    <th>Preset</th>
-                    <th>Event ID</th>
+                    <th>Drift</th>
+                    <th>Accepted / Sent</th>
+                    <th>HTTP Statuses</th>
                     <th>Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {results.map((r, i) => (
-                    <tr key={`${r.eventId}-${i}`}>
+                    <tr key={`${r.sourceSlug}-${r.drift}-${i}`}>
                       <td className="text-xs text-muted">{r.timestamp}</td>
                       <td><code>{r.sourceSlug}</code></td>
-                      <td><span className="badge">{r.driftPreset}</span></td>
-                      <td><code className="text-xs">{r.eventId}</code></td>
+                      <td><span className="badge">{r.drift}</span></td>
+                      <td>
+                        <code className="text-xs">{r.accepted}/{r.sent}</code>
+                        {r.deduplicated > 0 && (
+                          <span className="text-xs text-muted"> ({r.deduplicated} dedup)</span>
+                        )}
+                      </td>
+                      <td><code className="text-xs">{r.statusSummary}</code></td>
                       <td>
                         <StatusBadge status={r.status} />
                       </td>

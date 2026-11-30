@@ -10,6 +10,7 @@ import Layout from '../src/components/Layout.jsx';
 import ErrorBoundary from '../src/components/ErrorBoundary.jsx';
 import Sources from '../src/pages/Sources.jsx';
 import Simulator from '../src/pages/Simulator.jsx';
+import GuidedDemo from '../src/pages/GuidedDemo.jsx';
 import { AuthProvider, useAuth } from '../src/context/AuthContext.jsx';
 import { SseProvider } from '../src/context/SseContext.jsx';
 
@@ -150,21 +151,20 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
   });
 
   describe('Simulator page (D41, D46)', () => {
-    it('dispatches synthetic webhooks with drift presets', async () => {
+    it('dispatches synthetic webhooks matching the POST /api/simulate request/response contract', async () => {
       sessionStorage.setItem('hm_token', 'test-tok');
       apiGet.mockResolvedValueOnce({
         sources: [
-          { _id: 'src-sim-1', slug: 'stripe-sim', adapter: 'generic-hmac' },
+          { _id: 'src-gh-1', slug: 'github-main', adapter: 'github' },
+          { _id: 'src-sim-1', slug: 'sim-payments', adapter: 'generic-hmac' },
         ],
       });
 
       apiPost.mockResolvedValueOnce({
-        simulated: true,
-        eventId: 'sim-ev-12345',
-        sourceSlug: 'stripe-sim',
-        eventType: 'payment.succeeded',
-        driftPreset: 'added_field',
-        status: 'quarantined',
+        sent: 1,
+        accepted: 1,
+        deduplicated: 0,
+        statuses: { 200: 1 },
       });
 
       render(
@@ -176,7 +176,7 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText(/stripe-sim/)).toBeInTheDocument();
+        expect(screen.getByText(/sim-payments/)).toBeInTheDocument();
       });
 
       const button = screen.getByRole('button', { name: /Dispatch Synthetic Webhook/i });
@@ -186,13 +186,71 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
         expect(apiPost).toHaveBeenCalledWith(
           '/api/simulate',
           'test-tok',
-          expect.objectContaining({
-            sourceId: 'src-sim-1',
-            eventType: 'payment.succeeded',
-            driftPreset: 'added_field',
-          })
+          {
+            sourceSlug: 'sim-payments',
+            drift: 'add_currency',
+            count: 1,
+            duplicates: 0,
+          }
         );
-        expect(screen.getByText('sim-ev-12345')).toBeInTheDocument();
+        expect(screen.getByText('1/1')).toBeInTheDocument();
+        expect(screen.getByText('HTTP 200 × 1')).toBeInTheDocument();
+      });
+    });
+  });
+
+  describe('GuidedDemo page (D41, D46)', () => {
+    it('uses { sourceSlug, drift, count, duplicates } and reads { sent, accepted, deduplicated, statuses } in Steps 1 & 2', async () => {
+      sessionStorage.setItem('hm_token', 'test-tok');
+      apiGet
+        .mockResolvedValueOnce({
+          sources: [
+            { _id: 'src-gh-1', slug: 'github-main', adapter: 'github' },
+            { _id: 'src-sim-1', slug: 'sim-payments', adapter: 'generic-hmac' },
+          ],
+        })
+        .mockResolvedValueOnce({ items: [] });
+
+      apiPost
+        .mockResolvedValueOnce({ sent: 1, accepted: 1, deduplicated: 0, statuses: { 200: 1 } })
+        .mockResolvedValueOnce({ sent: 1, accepted: 1, deduplicated: 0, statuses: { 200: 1 } });
+
+      render(
+        <AuthProvider>
+          <SseProvider>
+            <MemoryRouter>
+              <GuidedDemo />
+            </MemoryRouter>
+          </SseProvider>
+        </AuthProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole('option', { name: /sim-payments/i })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Send valid event/i }));
+
+      await waitFor(() => {
+        expect(apiPost).toHaveBeenNthCalledWith(1, '/api/simulate', 'test-tok', {
+          sourceSlug: 'sim-payments',
+          drift: 'none',
+          count: 1,
+          duplicates: 0,
+        });
+        expect(screen.getByText(/1\/1 accepted \(HTTP 200 × 1\)/i)).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Send drifted event/i }));
+
+      await waitFor(() => {
+        expect(apiPost).toHaveBeenNthCalledWith(2, '/api/simulate', 'test-tok', {
+          sourceSlug: 'sim-payments',
+          drift: 'add_currency',
+          count: 1,
+          duplicates: 0,
+        });
+        expect(screen.getByText(/Drift summary \(add_currency\):/i)).toBeInTheDocument();
       });
     });
   });

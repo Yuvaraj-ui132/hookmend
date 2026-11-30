@@ -53,27 +53,28 @@ export default function GuidedDemo() {
     document.title = 'Hookmend — Guided Demo';
   }, []);
 
-  // Load sources on mount
+  // Load sources on mount (prefer sim-payments for simulator allow-list)
   useEffect(() => {
     apiGet('/api/sources', token)
       .then((data) => {
         const list = Array.isArray(data) ? data : (Array.isArray(data?.sources) ? data.sources : []);
         setSources(list);
-        if (list.length > 0) setSourceId(list[0]._id || list[0].id);
+        if (list.length > 0) {
+          const preferred = list.find((s) => s.slug === 'sim-payments') || list[0];
+          setSourceId(preferred._id || preferred.id);
+        }
       })
       .catch(() => {});
   }, [token]);
 
-  async function runSimulate(driftPreset) {
+  async function runSimulate(drift) {
     setLoading(true);
     setError('');
     const src = sources.find((s) => (s._id || s.id) === sourceId);
     try {
       const res = await apiPost('/api/simulate', token, {
-        sourceId,
-        sourceSlug: src?.slug || 'demo',
-        eventType: 'payment.succeeded',
-        driftPreset,
+        sourceSlug: src?.slug || 'sim-payments',
+        drift,
         count: 1,
         duplicates: 0,
       });
@@ -91,18 +92,37 @@ export default function GuidedDemo() {
     }
   }
 
+  function formatSimulateSummary(res, drift) {
+    const sent = res?.sent ?? 0;
+    const accepted = res?.accepted ?? 0;
+    const deduplicated = res?.deduplicated ?? 0;
+    const statuses = res?.statuses || {};
+    const statusText = Object.entries(statuses)
+      .map(([code, n]) => `HTTP ${code} × ${n}`)
+      .join(', ');
+    return {
+      sent,
+      accepted,
+      deduplicated,
+      statuses,
+      drift,
+      statusText: statusText || (accepted > 0 ? 'HTTP 200' : 'no response'),
+      status: accepted > 0 ? 'received' : 'failed',
+    };
+  }
+
   async function step1() {
     const res = await runSimulate('none');
     if (res) {
-      setSimResult({ eventId: res.eventId, status: res.status || 'accepted' });
+      setSimResult(formatSimulateSummary(res, 'none'));
       setStep(1);
     }
   }
 
   async function step2() {
-    const res = await runSimulate('added_field');
+    const res = await runSimulate('add_currency');
     if (res) {
-      setDriftResult({ eventId: res.eventId, status: res.status || 'quarantined' });
+      setDriftResult(formatSimulateSummary(res, 'add_currency'));
       // Fetch quarantine list
       try {
         const qData = await apiGet('/api/quarantine?limit=10', token);
@@ -235,8 +255,10 @@ export default function GuidedDemo() {
         <div className="demo-card">
           {simResult && (
             <div style={{ marginBottom: '1rem', padding: '0.65rem 1rem', background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Event ID: </span>
-              <code style={{ fontSize: '0.75rem' }}>{simResult.eventId || '(accepted)'}</code>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Ingest summary: </span>
+              <code style={{ fontSize: '0.75rem' }}>
+                {simResult.accepted}/{simResult.sent} accepted ({simResult.statusText})
+              </code>
               {' '}
               <StatusBadge status={simResult.status} />
             </div>
@@ -254,8 +276,10 @@ export default function GuidedDemo() {
         <div className="demo-card">
           {driftResult && (
             <div style={{ marginBottom: '1rem', padding: '0.65rem 1rem', background: 'var(--surface-2)', borderRadius: 'var(--radius-sm)' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Drifted event ID: </span>
-              <code style={{ fontSize: '0.75rem' }}>{driftResult.eventId || '(quarantined)'}</code>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Drift summary ({driftResult.drift}): </span>
+              <code style={{ fontSize: '0.75rem' }}>
+                {driftResult.accepted}/{driftResult.sent} accepted ({driftResult.statusText})
+              </code>
               {' '}
               <StatusBadge status={driftResult.status} />
             </div>

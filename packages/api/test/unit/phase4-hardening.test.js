@@ -381,4 +381,31 @@ describe('API Config Defaults', () => {
       if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
     }
   });
+
+  it('reads VERSION from root package.json and serves it from /health', async () => {
+    const { readFileSync } = await import('node:fs');
+    const rootPkg = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
+    const prevUri = process.env.MONGODB_URI;
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_test';
+    try {
+      const { getConfig } = await import('../../src/config.js');
+      const cfg = getConfig();
+      expect(cfg.VERSION).toBe(rootPkg.version);
+
+      const { createHealthRouter } = await import('../../src/routes/health.js');
+      const express = (await import('express')).default;
+      const app = express();
+      app.use(createHealthRouter({
+        db: { command: async () => ({ ok: 1 }) },
+        queue: { ping: async () => true },
+        config: cfg,
+      }));
+      const res = await supertest(app).get('/health');
+      expect(res.status).toBe(200);
+      expect(res.body.version).toBe(rootPkg.version);
+    } finally {
+      if (prevUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevUri;
+    }
+  });
 });

@@ -116,6 +116,7 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
         </AuthProvider>
       );
 
+      expect(screen.getByText(/Overview/i)).toBeInTheDocument();
       expect(screen.getByText(/Live Feed/i)).toBeInTheDocument();
       expect(screen.getByText(/Quarantine/i)).toBeInTheDocument();
       expect(screen.getByText(/Proposals/i)).toBeInTheDocument();
@@ -123,6 +124,11 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
       expect(screen.getByText(/Sources/i)).toBeInTheDocument();
       expect(screen.getByText(/Status/i)).toBeInTheDocument();
       expect(screen.getByText(/Simulator/i)).toBeInTheDocument();
+      expect(screen.getByText(/Guided Demo/i)).toBeInTheDocument();
+
+      expect(screen.getByRole('link', { name: /Overview/i })).toHaveAttribute('href', '/');
+      expect(screen.getByRole('link', { name: /Live Feed/i })).toHaveAttribute('href', '/feed');
+      expect(screen.getByRole('link', { name: /Guided Demo/i })).toHaveAttribute('href', '/demo');
     });
   });
 

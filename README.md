@@ -335,7 +335,7 @@ Full report in [`docs/PERF.md`](docs/PERF.md). Environment: `Windows_NT 10.0.263
 From local runs of `npm audit --omit=dev --audit-level=high` and `npm audit`:
 
 - **Production dependencies (`npm audit --omit=dev --audit-level=high` exited with code `0`):** `react-router` / `react-router-dom` (`6.0.0 - 7.17.0`) has `2` moderate advisories (`GHSA-wrjc-x8rr-h8h6` open redirect via backslash, `GHSA-337j-9hxr-rhxg` SSR hydration constructor injection). The dashboard is a static client-side SPA with no SSR hydration; upgrading requires a major jump to `react-router-dom@7`.
-- **Development dependencies (`npm audit` exited with code `1`, `9 vulnerabilities (5 moderate, 2 high, 2 critical)` total):** `tinypool <=2.1.1` (`2` critical: `GHSA-5gmw-xhrv-c9v3`, `GHSA-85c8-ppgw-ccpr`), `follow-redirects 1.16.0 - 1.16.1` (`2` high: `GHSA-mrwp-f3q8-3g9p`), `@vitest/mocker <=4.1.11` (moderate), `esbuild <=0.24.2` via `vite`/`vite-node` (moderate), all scoped to Vitest/Vite dev tooling alongside the 2 moderate `react-router` advisories.
+- **Development dependencies (`npm audit` exited with code `1`, `8 vulnerabilities (5 moderate, 1 high, 2 critical)` total):** `follow-redirects` was resolved via non-breaking `npm audit fix`; remaining advisories are in `tinypool <=2.1.1` / `vitest` (`2` critical: `GHSA-5gmw-xhrv-c9v3`, `GHSA-85c8-ppgw-ccpr`), `vite` (`1` high), and `@vitest/mocker` / `esbuild` / `vite-node` (moderate), all scoped to local Vitest/Vite dev tooling alongside the 2 moderate `react-router` advisories (`--force` upgrades required).
 
 ---
 

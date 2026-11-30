@@ -1,5 +1,5 @@
 # Hookmend — Self-Healing Webhook Gateway
-## Project Specification v0.2.0
+## Project Specification v0.4.0
 
 > **STATUS:** Single Source of Truth — Approved Blueprint (incorporating Phase 1 architecture refinements & decision log resolutions).  
 > **SCOPE NOTE:** This document governs all architectural contracts, schemas, interfaces, and testing criteria. No application code shall deviate from this specification without prior agreement and a corresponding update to this document and its decision log.

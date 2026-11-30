@@ -221,7 +221,7 @@ All configuration is read from environment variables. Defaults in `.env.example`
 | `ADMIN_API_TOKEN` | `change-me` | Bearer token for administrative REST and SSE endpoints. |
 | `ENABLE_AI` | `false` | Enable Google Gemini schema proposals (`false` uses baseline only). |
 | `GEMINI_API_KEY` | *(empty string)* | Google Gen AI API key. |
-| `GEMINI_MODEL` | `gemini-2.0-flash` | Gemini model ID in `.env.example` / `config.js`. **Note:** Google shut down `gemini-2.0-flash` on June 1, 2026; override with an active model ID when enabling AI. |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Configurable Gemini model ID for schema analysis (`ENABLE_AI=true`). |
 | `GEMINI_RPM_LIMIT` | `10` | Gemini API request-per-minute throttle. |
 | `GEMINI_RPD_LIMIT` | `100` | Gemini API request-per-day throttle. |
 | `MAX_SCHEMA_BYTES` | `102400` | Maximum byte size for JSON schemas. |
@@ -235,6 +235,8 @@ All configuration is read from environment variables. Defaults in `.env.example`
 | `WORKER_LOCK_DURATION_MS` | `30000` | BullMQ worker lock duration (ms). |
 | `WORKER_STALLED_INTERVAL_MS` | `30000` | BullMQ worker stalled check interval (ms). |
 | `WORKER_MAX_STALLED_COUNT` | `1` | Maximum stalled counts before failure. |
+
+> `GEMINI_MODEL` is configurable in `.env` (defaults to `gemini-3.8-flash`).
 
 ---
 
@@ -326,8 +328,7 @@ Full report in [`docs/PERF.md`](docs/PERF.md). Environment: `Windows_NT 10.0.263
 2. **In-Memory SSE Hub:** The ChangeStream SSE broadcaster stores subscriber sockets per API process without Redis Pub/Sub fan-out across horizontal API instances.
 3. **No SSE Replay Buffer:** Disconnected SSE clients must refetch state on reconnect; missed events are not replayed from Redis.
 4. **Static Admin Bearer Token:** Admin endpoints use a shared static bearer token rather than per-user RBAC or JWTs.
-5. **Default AI Model Retired:** `.env.example`, `packages/api/src/config.js`, and `packages/worker/src/ai/gemini.js` still default `GEMINI_MODEL` to `gemini-2.0-flash`, which Google shut down on June 1, 2026. Users enabling `ENABLE_AI=true` must set `GEMINI_MODEL` to a current model ID.
-6. **Free-Tier Tuning:** Connection pools and rate defaults assume local development or small tiers (such as MongoDB Atlas M0).
+5. **Free-Tier Tuning:** Connection pools and rate defaults assume local development or small tiers (such as MongoDB Atlas M0).
 
 ### Current Dependency Advisories
 

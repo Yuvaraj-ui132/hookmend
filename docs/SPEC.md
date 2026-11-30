@@ -88,7 +88,7 @@ Key responsibilities:
 | Queue Broker | Redis via BullMQ (in Phase 1: queue stub with identical interface; BullMQ in Phase 2) |
 | Schema Validation | Ajv (JSON Schema draft-07 / 2019-09) |
 | HMAC Cryptography | Node.js built-in `node:crypto` (`timingSafeEqual`) |
-| AI Integration | Google Gen AI SDK (`@google/genai` or `@google/generative-ai`), default model `gemini-2.0-flash` |
+| AI Integration | Google Gen AI SDK (`@google/genai` or `@google/generative-ai`), default model `gemini-3.8-flash` |
 | Live Push | Server-Sent Events (SSE) with single shared ChangeStream watcher per process |
 | Frontend | React 18 + Vite (plain CSS, fetch-based SSE stream, runtime token prompt) |
 | Structured Logging | Pino (ndjson structured output, raw signature redaction) |
@@ -797,7 +797,7 @@ Standardized adapter error codes:
 
 ### Gemini SDK & Model Configuration
 - **SDK Package:** Google Gen AI SDK (`@google/genai` or `@google/generative-ai`).
-- **Default Model:** `gemini-2.0-flash` (or `gemini-1.5-flash`). Note: `gemini-2.0-flash-lite` sunsetted mid-2026.
+- **Default Model:** `gemini-3.8-flash` (configurable via `GEMINI_MODEL`). Replaces retired `gemini-2.0-flash` (shut down June 1, 2026).
 - **Conservative Free Tier Limits:**
   - `GEMINI_RPM_LIMIT`: Default 10 (official limit 15 RPM).
   - `GEMINI_RPD_LIMIT`: Default 1000 (official limit 1,500 RPD).
@@ -940,7 +940,7 @@ hookmend/
 | `EVENT_TTL_DAYS` | Retention days for delivered/dead events | `14` | No |
 | `ENABLE_AI` | Toggle Gemini AI drift analysis | `false` | No |
 | `GEMINI_API_KEY` | Google Gemini API key | — | YES |
-| `GEMINI_MODEL` | Gemini Model name | `gemini-2.0-flash` | No |
+| `GEMINI_MODEL` | Gemini Model name | `gemini-3.8-flash` | No |
 | `GEMINI_RPM_LIMIT` | Gemini requests per minute | `10` | No |
 | `GEMINI_RPD_LIMIT` | Gemini requests per day | `1000` | No |
 | `SIM_WEBHOOK_SECRET` | HMAC secret for Simulator | — | YES |

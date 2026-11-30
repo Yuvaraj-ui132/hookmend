@@ -20,7 +20,7 @@ async function runSmokeTest() {
     config: {
       ENABLE_AI: true,
       GEMINI_API_KEY: apiKey,
-      GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+      GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
     },
   });
 

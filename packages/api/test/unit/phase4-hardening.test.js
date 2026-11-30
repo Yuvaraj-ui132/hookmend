@@ -365,3 +365,20 @@ describe('D50: Receiver slow mode', () => {
     }
   });
 });
+
+describe('API Config Defaults', () => {
+  it('defaults GEMINI_MODEL to gemini-3.8-flash when unset', async () => {
+    const prevUri = process.env.MONGODB_URI;
+    const prevModel = process.env.GEMINI_MODEL;
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_test';
+    delete process.env.GEMINI_MODEL;
+    try {
+      const { getConfig } = await import('../../src/config.js');
+      expect(getConfig().GEMINI_MODEL).toBe('gemini-3.8-flash');
+    } finally {
+      if (prevUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevUri;
+      if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
+    }
+  });
+});

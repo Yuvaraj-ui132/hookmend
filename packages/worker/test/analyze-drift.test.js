@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ObjectId } from 'mongodb';
 import { analyzeDrift } from '../src/analyze-drift/worker.js';
+import { createGeminiClient, DEFAULT_GEMINI_MODEL } from '../src/ai/gemini.js';
 
 const BASE_SCHEMA_DOC = {
   _id: 'schema1',
@@ -393,5 +394,22 @@ describe('analyzeDrift', () => {
     expect(queryFilter.sourceId.toString()).toBe(hexId);
     expect(db._proposals[0].sourceId).toBeInstanceOf(ObjectId);
     expect(db._proposals[0].sourceId.toString()).toBe(hexId);
+  });
+
+  it('createGeminiClient defaults model to gemini-3.8-flash and honors overrides', () => {
+    const prevModel = process.env.GEMINI_MODEL;
+    delete process.env.GEMINI_MODEL;
+    try {
+      expect(DEFAULT_GEMINI_MODEL).toBe('gemini-3.8-flash');
+      const clientDefault = createGeminiClient({ config: { ENABLE_AI: false } });
+      expect(clientDefault.model).toBe('gemini-3.8-flash');
+
+      const clientOverride = createGeminiClient({
+        config: { ENABLE_AI: false, GEMINI_MODEL: 'gemini-3.5-flash-lite' },
+      });
+      expect(clientOverride.model).toBe('gemini-3.5-flash-lite');
+    } finally {
+      if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
+    }
   });
 });

@@ -47,9 +47,11 @@ const PROPOSAL_RESPONSE_SCHEMA = {
  *   model: string
  * }}
  */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
 export function createGeminiClient({ config = {}, logger = console } = {}) {
   const apiKey = config.GEMINI_API_KEY || process.env.GEMINI_API_KEY;
-  const model = config.GEMINI_MODEL || process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+  const model = config.GEMINI_MODEL || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   const enableAi = Boolean(config.ENABLE_AI ?? (process.env.ENABLE_AI === 'true'));
 
   if (enableAi && !apiKey) {

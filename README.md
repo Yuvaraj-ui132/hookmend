@@ -16,6 +16,8 @@ A webhook gateway that verifies, stores, validates, and delivers webhooks while 
 - **At-least-once delivery & SSRF defense:** BullMQ retries with exponential backoff, `x-hookmend-event-id` consumer dedup headers, connect-time DNS pinning via `undici.Agent` (`isBlockedAddress`), and manual redirect rejection.
 - **Human-approved schema fixes:** Quarantines drifted payloads instead of dropping them or returning `4xx`, generates value-free structural diffs and candidate schemas (plus optional redacted Gemini synthesis), runs in-memory replay checks, and promotes approved schemas in a MongoDB transaction.
 
+<!-- demo: add docs/media/demo.gif here -->
+
 ---
 
 ## The Problem
@@ -43,13 +45,13 @@ Hookmend intercepts incoming webhooks and executes this pipeline:
 
 ## How to See the Demo
 
-No recorded demo GIF is currently included in the repository; you can run the interactive walkthrough locally:
+Run the interactive walkthrough locally (the recorded walkthrough GIF will be saved at `docs/media/demo.gif` once recorded; see [`docs/media/RECORDING.md`](docs/media/RECORDING.md)):
 
 1. Complete the [Quickstart](#quickstart) steps below with `ENABLE_SIMULATOR_API=true` in `.env` and run `npm run seed`.
-2. Open the dashboard at [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_TOKEN` (default `change-me`).
-3. Click **Guided Demo** (`/demo`) in the sidebar (or open **Simulator** (`/simulator`)) to dispatch synthetic payment-shaped webhooks with a drift preset (such as `add_currency` or `all`).
-4. Open **Quarantine** (`/quarantine`) and **Proposals** (`/proposals`) to inspect the value-free structural diff, run candidate validation replay against quarantined events, and click **Approve** to atomically activate the new schema and redeliver waiting events.
-5. Watch live status transitions on `/` (Overview), `/feed` (Live Feed), or **Status** (`/status`). Raw payload values stay hidden in the dashboard unless you explicitly trigger **Reveal payload** on an event detail view.
+2. Open [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_TOKEN` (default `change-me`).
+3. Click **Guided Demo** (`/demo`) in the sidebar (or **Simulator** (`/simulator`)) to dispatch synthetic `sim-payments` webhooks (`none` baseline, then `add_currency` drift).
+4. Open **Quarantine** (`/quarantine`) and **Proposals** (`/proposals`) to inspect the value-free structural diff and proposed JSON Schema, then approve the repair (runs in-memory replay and promotes the schema transactionally).
+5. Watch events transition to `delivered` on **Overview** (`/`), **Live Feed** (`/feed`), or **Status** (`/status`). Raw payload values remain hidden across all dashboard views.
 
 ---
 

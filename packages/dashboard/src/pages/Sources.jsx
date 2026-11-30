@@ -12,13 +12,16 @@ import ConfirmDialog from '../components/shared/ConfirmDialog.jsx';
 import InfoTip from '../components/shared/InfoTip.jsx';
 import { useToast } from '../components/shared/Toast.jsx';
 
-const ADAPTER_HEADERS = {
+export const ADAPTER_HEADERS = {
   'generic-hmac': {
-    sig: 'x-hookmend-signature',
-    ts: 'x-hookmend-timestamp',
+    sig: 'x-gateway-signature',
+    ts: 'x-gateway-timestamp',
+    delivery: 'x-gateway-delivery-id',
   },
   github: {
     sig: 'x-hub-signature-256',
+    delivery: 'x-github-delivery',
+    eventType: 'x-github-event',
   },
 };
 
@@ -244,10 +247,18 @@ export default function Sources() {
           </button>
         </div>
         <div style={{ fontSize: '0.8rem' }}>
-          <strong>Signature headers by adapter:</strong>
+          <strong>Required headers by adapter:</strong>
           <ul style={{ marginTop: '0.4rem', paddingLeft: '1.25rem', lineHeight: 1.7 }}>
-            <li><code>generic-hmac</code>: signature → <code>x-hookmend-signature</code>, timestamp → <code>x-hookmend-timestamp</code></li>
-            <li>GitHub adapter: signature → <code>x-hub-signature-256</code></li>
+            <li>
+              <code>generic-hmac</code>: signature → <code>{ADAPTER_HEADERS['generic-hmac'].sig}</code>, timestamp →{' '}
+              <code>{ADAPTER_HEADERS['generic-hmac'].ts}</code>, delivery ID →{' '}
+              <code>{ADAPTER_HEADERS['generic-hmac'].delivery}</code>
+            </li>
+            <li>
+              GitHub adapter: signature → <code>{ADAPTER_HEADERS.github.sig}</code>, delivery ID →{' '}
+              <code>{ADAPTER_HEADERS.github.delivery}</code> (optional event type →{' '}
+              <code>{ADAPTER_HEADERS.github.eventType}</code>)
+            </li>
           </ul>
           <p style={{ marginTop: '0.4rem', color: 'var(--text-muted)' }}>
             The secret is read from the environment variable you configured — it is never displayed here.

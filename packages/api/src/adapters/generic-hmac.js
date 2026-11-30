@@ -12,9 +12,9 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-const SIG_HEADER = 'x-gateway-signature';
-const TS_HEADER = 'x-gateway-timestamp';
-const DELIVERY_HEADER = 'x-gateway-delivery-id';
+export const SIG_HEADER = 'x-gateway-signature';
+export const TS_HEADER = 'x-gateway-timestamp';
+export const DELIVERY_HEADER = 'x-gateway-delivery-id';
 const SIG_RE = /^sha256=[0-9a-f]{64}$/;
 
 const TOLERANCE_MS = parseInt(process.env.TIMESTAMP_TOLERANCE_SECONDS || '300', 10) * 1000;

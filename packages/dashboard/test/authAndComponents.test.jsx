@@ -8,7 +8,17 @@ import LoginPage from '../src/components/LoginPage.jsx';
 import StatusBadge from '../src/components/StatusBadge.jsx';
 import Layout from '../src/components/Layout.jsx';
 import ErrorBoundary from '../src/components/ErrorBoundary.jsx';
-import Sources from '../src/pages/Sources.jsx';
+import Sources, { ADAPTER_HEADERS } from '../src/pages/Sources.jsx';
+import {
+  SIG_HEADER as GENERIC_SIG_HEADER,
+  TS_HEADER as GENERIC_TS_HEADER,
+  DELIVERY_HEADER as GENERIC_DELIVERY_HEADER,
+} from '../../api/src/adapters/generic-hmac.js';
+import {
+  SIG_HEADER as GITHUB_SIG_HEADER,
+  DELIVERY_HEADER as GITHUB_DELIVERY_HEADER,
+  EVENT_TYPE_HEADER as GITHUB_EVENT_TYPE_HEADER,
+} from '../../api/src/adapters/github.js';
 import Simulator from '../src/pages/Simulator.jsx';
 import GuidedDemo from '../src/pages/GuidedDemo.jsx';
 import { AuthProvider, useAuth } from '../src/context/AuthContext.jsx';
@@ -147,6 +157,42 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
       expect(screen.getByText('github')).toBeInTheDocument();
       expect(screen.getByText('GITHUB_WEBHOOK_SECRET')).toBeInTheDocument();
       expect(screen.getByText('https://internal.corp/webhook')).toBeInTheDocument();
+    });
+
+    it('displays adapter header names matching generic-hmac and github adapter constants', async () => {
+      sessionStorage.setItem('hm_token', 'test-tok');
+      apiGet.mockResolvedValueOnce({ sources: [] });
+
+      const { container } = render(
+        <AuthProvider>
+          <SseProvider>
+            <Sources />
+          </SseProvider>
+        </AuthProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(GENERIC_SIG_HEADER)).toBeInTheDocument();
+      });
+
+      expect(ADAPTER_HEADERS['generic-hmac']).toEqual({
+        sig: GENERIC_SIG_HEADER,
+        ts: GENERIC_TS_HEADER,
+        delivery: GENERIC_DELIVERY_HEADER,
+      });
+      expect(ADAPTER_HEADERS.github).toEqual({
+        sig: GITHUB_SIG_HEADER,
+        delivery: GITHUB_DELIVERY_HEADER,
+        eventType: GITHUB_EVENT_TYPE_HEADER,
+      });
+
+      expect(screen.getByText(GENERIC_TS_HEADER)).toBeInTheDocument();
+      expect(screen.getByText(GENERIC_DELIVERY_HEADER)).toBeInTheDocument();
+      expect(screen.getByText(GITHUB_SIG_HEADER)).toBeInTheDocument();
+      expect(screen.getByText(GITHUB_DELIVERY_HEADER)).toBeInTheDocument();
+      expect(screen.getByText(GITHUB_EVENT_TYPE_HEADER)).toBeInTheDocument();
+      expect(container.textContent).not.toContain('x-hookmend-signature');
+      expect(container.textContent).not.toContain('x-hookmend-timestamp');
     });
   });
 

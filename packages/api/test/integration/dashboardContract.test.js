@@ -56,6 +56,8 @@ beforeAll(async () => {
     DASHBOARD_ORIGINS: 'http://localhost:5173,http://127.0.0.1:5173',
   };
 
+  process.env.SIM_WEBHOOK_SECRET = 'test-contract-sim-secret';
+
   // Seed source
   const srcRes = await db.collection('sources').insertOne({
     slug: 'sim-payments',
@@ -152,6 +154,7 @@ beforeAll(async () => {
   server = createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
+  config.PORT = port;
   baseUrl = `http://127.0.0.1:${port}`;
 
   if (typeof client.setApiBase === 'function') {
@@ -234,6 +237,29 @@ describe('Dashboard/API Cross-Package Contract Tests', () => {
     expect(typeof stats.eventCounts.quarantined).toBe('number');
     expect(typeof stats.eventCounts.dead).toBe('number');
     expect(typeof stats.eventCounts.received).toBe('number');
+  });
+
+  it('POST /api/simulate via client sends { sourceSlug, drift, count, duplicates } and returns { sent, accepted, deduplicated, statuses }', async () => {
+    const res = await client.simulate(ADMIN_TOKEN, {
+      sourceSlug: 'sim-payments',
+      drift: 'add_currency',
+      count: 1,
+      duplicates: 0,
+    });
+    expect(res).toEqual({
+      sent: 1,
+      accepted: 1,
+      deduplicated: 0,
+      statuses: { 200: 1 },
+    });
+    expect(res).not.toHaveProperty('eventId');
+    expect(res).not.toHaveProperty('status');
+
+    const latest = await db.collection('events').findOne(
+      { sourceSlug: 'sim-payments' },
+      { sort: { receivedAt: -1 } }
+    );
+    expect(latest?.payload?.currency).toBe('INR');
   });
 
   it('asList helper extracts arrays from { items: [] } and raw arrays, and throws on invalid shapes', () => {

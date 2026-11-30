@@ -80,8 +80,8 @@ const NAV_GROUPS = [
   {
     label: 'Monitor',
     items: [
-      { to: '/',       label: 'Live Feed',  icon: Icons.feed,     end: true },
-      { to: '/feed',   label: 'Live Feed',  icon: Icons.feed,     hidden: true },
+      { to: '/',       label: 'Overview',   icon: Icons.overview, end: true },
+      { to: '/feed',   label: 'Live Feed',  icon: Icons.feed },
       { to: '/status', label: 'Status',     icon: Icons.status },
     ],
   },
@@ -108,9 +108,9 @@ const NAV_GROUPS = [
   },
 ];
 
-// Flat list for page name detection (keeps existing behavior)
+// Flat list for page name detection
 const NAV_ITEMS = [
-  { to: '/',           label: 'Live Feed' },
+  { to: '/',           label: 'Overview' },
   { to: '/feed',       label: 'Live Feed' },
   { to: '/quarantine', label: 'Quarantine' },
   { to: '/proposals',  label: 'Proposals' },

@@ -4,6 +4,13 @@
  * Per-source secrets are read at request time from process.env[source.secretEnvVar].
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const rootPkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../package.json');
+const APP_VERSION = JSON.parse(readFileSync(rootPkgPath, 'utf8')).version;
+
 function getConfig() {
   const MONGODB_URI = process.env.MONGODB_URI;
   if (!MONGODB_URI) {
@@ -31,14 +38,14 @@ function getConfig() {
     INGEST_RATE_LIMIT_WINDOW_MS: parseInt(process.env.INGEST_RATE_LIMIT_WINDOW_MS || '60000', 10),
     EVENT_TTL_DAYS: parseInt(process.env.EVENT_TTL_DAYS || '14', 10),
     LOG_LEVEL: process.env.LOG_LEVEL || 'info',
-    VERSION: '0.3.0',
+    VERSION: APP_VERSION,
     REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
     QUEUE_PREFIX: process.env.QUEUE_PREFIX || 'hookmend',
     ADMIN_API_TOKEN,
     DOWNSTREAM_TIMEOUT_MS: parseInt(process.env.DOWNSTREAM_TIMEOUT_MS || '10000', 10),
     ENABLE_AI: process.env.ENABLE_AI === 'true',
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
-    GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+    GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
     GEMINI_RPM_LIMIT: parseInt(process.env.GEMINI_RPM_LIMIT || '10', 10),
     GEMINI_RPD_LIMIT: parseInt(process.env.GEMINI_RPD_LIMIT || '100', 10),
     MAX_SCHEMA_BYTES: parseInt(process.env.MAX_SCHEMA_BYTES || '102400', 10),

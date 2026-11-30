@@ -165,4 +165,24 @@ describe('POST /api/simulate', () => {
     const count = await db.collection('events').countDocuments({});
     expect(count).toBeGreaterThan(0);
   }, 15000);
+
+  it('applies drift preset add_currency and locks exact request/response keys', async () => {
+    const { default: request } = await import('supertest');
+    const res = await request(app)
+      .post('/api/simulate')
+      .set(AUTH)
+      .send({ sourceSlug: 'sim-payments', drift: 'add_currency', count: 1, duplicates: 0 });
+
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual(['accepted', 'deduplicated', 'sent', 'statuses']);
+    expect(res.body).toEqual({
+      sent: 1,
+      accepted: 1,
+      deduplicated: 0,
+      statuses: { 200: 1 },
+    });
+
+    const saved = await db.collection('events').findOne({ sourceSlug: 'sim-payments' });
+    expect(saved?.payload?.currency).toBe('INR');
+  }, 15000);
 });

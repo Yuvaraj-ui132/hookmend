@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * packages/worker/scripts/exit-test-phase4.js — Phase 4 Exit Test
  *
@@ -435,7 +435,7 @@ async function main() {
     console.log('[exit-test-phase4] ── Scenario H: D55 & D56 CI Workflow, Audit & Dashboard Build');
     const ciPath = resolve(ROOT, '.github', 'workflows', 'ci.yml');
     if (!existsSync(ciPath)) throw new Error('Scenario H: ci.yml missing');
-    const ciContent = readFileSync(ciPath, 'utf8');
+    const ciContent = readFileSync(ciPath, 'utf8').replace(/\r\n/g, '\n');
     if (!ciContent.includes('permissions:\n  contents: read')) {
       throw new Error('Scenario H: ci.yml missing least-privilege contents: read permissions');
     }

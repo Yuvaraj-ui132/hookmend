@@ -12,9 +12,9 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-const SIG_HEADER = 'x-hub-signature-256';
-const DELIVERY_HEADER = 'x-github-delivery';
-const EVENT_TYPE_HEADER = 'x-github-event';
+export const SIG_HEADER = 'x-hub-signature-256';
+export const DELIVERY_HEADER = 'x-github-delivery';
+export const EVENT_TYPE_HEADER = 'x-github-event';
 const SIG_RE = /^sha256=[0-9a-f]{64}$/;
 
 export async function verify(rawBody, headers, secret) {

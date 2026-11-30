@@ -19,7 +19,7 @@ import { classifyDeliveryResponse, deliverEvent } from './delivery.js';
 
 export async function processEvent({ job, db, deps }) {
   const {
-    fetch: fetchImpl = globalThis.fetch,
+    fetch: fetchImpl,
     queue,
     now: nowFn = () => new Date(),
     logger = console,
@@ -199,6 +199,7 @@ export async function processEvent({ job, db, deps }) {
       attempt: currentAttempt,
       fetch: fetchImpl,
       timeoutMs: config.DOWNSTREAM_TIMEOUT_MS || 10000,
+      config,
     });
     deliveryStatus = res.status;
   } catch (err) {

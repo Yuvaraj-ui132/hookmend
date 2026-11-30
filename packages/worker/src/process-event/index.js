@@ -56,7 +56,6 @@ export function createProcessEventWorker({ db, queue, config, logger }) {
         db,
         deps: {
           queue,
-          fetch: globalThis.fetch,
           logger,
           config,
         },

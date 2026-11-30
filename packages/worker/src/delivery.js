@@ -2,8 +2,8 @@
  * delivery.js — Downstream HTTP webhook delivery.
  *
  * D12 & D57: Downstream delivery with DNS pinning and SSRF protection.
- * - Resolves hostname and validates all addresses with isBlockedAddress.
- * - Pins TCP connection to the validated address via undici Agent connect lookup.
+ * - Resolves hostname once per delivery and validates all addresses with isBlockedAddress.
+ * - Pins TCP connection to the validated address via undici Agent connect lookup + undici fetch.
  * - Rejects 3xx redirects (redirect: manual) with code DOWNSTREAM_REDIRECT.
  * - Rejects embedded credentials (userinfo) and non-http(s) schemes with DOWNSTREAM_BLOCKED.
  * - Rejects 169.254.0.0/16, metadata.google.internal, and 0.0.0.0 in all environments.
@@ -13,7 +13,7 @@
 
 import net from 'node:net';
 import dns from 'node:dns';
-import { Agent } from 'undici';
+import { Agent, fetch as undiciFetch } from 'undici';
 import { isBlockedAddress } from '@hookmend/common';
 
 /**
@@ -58,6 +58,79 @@ export function classifyDeliveryResponse(status, { networkError = false, error =
 }
 
 /**
+ * Normalizes dns.lookup output into [{ address, family }] entries.
+ *
+ * @param {string|Array} addresses
+ * @returns {Array<{ address: string, family: number }>}
+ */
+function normalizeLookupAddresses(addresses) {
+  const rawList = Array.isArray(addresses) ? addresses : [addresses];
+  return rawList
+    .filter(Boolean)
+    .map((entry) => {
+      if (typeof entry === 'string') {
+        return { address: entry, family: net.isIP(entry) || 4 };
+      }
+      return {
+        address: entry.address,
+        family: entry.family || net.isIP(entry.address) || 4,
+      };
+    });
+}
+
+/**
+ * Formats validated addresses for Node net.connect lookup callback
+ * depending on whether options.all is requested.
+ */
+function deliverLookupResult(options, addrs, callback) {
+  if (options?.all) {
+    return callback(null, addrs);
+  }
+  const first = addrs[0];
+  return callback(null, first.address, first.family);
+}
+
+/**
+ * Wraps a DNS lookup function so a hostname resolves at most once per delivery,
+ * validates every returned address with isBlockedAddress, and pins the validated set.
+ */
+function createSingleShotValidatedLookup({ production = false, allowPrivate = false, lookup = dns.lookup } = {}) {
+  let cachedAddrs = null;
+
+  return function validatedLookup(hostname, options, callback) {
+    const opts = typeof options === 'function' ? {} : (options || {});
+    const cb = typeof options === 'function' ? options : callback;
+
+    if (cachedAddrs) {
+      return deliverLookupResult(opts, cachedAddrs, cb);
+    }
+
+    lookup(hostname, { ...opts, all: true }, (err, addresses) => {
+      if (err) return cb(err);
+
+      const addrs = normalizeLookupAddresses(addresses);
+      if (addrs.length === 0) {
+        const emptyErr = new Error('DNS lookup returned no addresses');
+        emptyErr.code = 'ENOTFOUND';
+        return cb(emptyErr);
+      }
+
+      for (const addr of addrs) {
+        if (isBlockedAddress(addr.address, { production, allowPrivate })) {
+          const blockedErr = new Error('Delivery blocked: downstream address is forbidden');
+          blockedErr.code = 'DOWNSTREAM_BLOCKED';
+          blockedErr.retryable = false;
+          return cb(blockedErr);
+        }
+      }
+
+      cachedAddrs = addrs;
+      return deliverLookupResult(opts, addrs, cb);
+    });
+  };
+}
+
+/**
  * Creates an undici Agent with a custom connect lookup that validates all resolved
  * IP addresses against isBlockedAddress and pins the socket to the validated addresses.
  *
@@ -68,29 +141,10 @@ export function classifyDeliveryResponse(status, { networkError = false, error =
  * @returns {Agent}
  */
 export function createPinnedAgent({ production = false, allowPrivate = false, lookup = dns.lookup } = {}) {
+  const validatedLookup = createSingleShotValidatedLookup({ production, allowPrivate, lookup });
   return new Agent({
     connect: {
-      lookup: (hostname, options, callback) => {
-        lookup(hostname, { ...options, all: true }, (err, addresses) => {
-          if (err) return callback(err);
-
-          const addrs = Array.isArray(addresses)
-            ? addresses
-            : [{ address: addresses, family: net.isIP(addresses) || 4 }];
-
-          for (const addr of addrs) {
-            const ip = typeof addr === 'string' ? addr : addr.address;
-            if (isBlockedAddress(ip, { production, allowPrivate })) {
-              const blockedErr = new Error('Delivery blocked: downstream address is forbidden');
-              blockedErr.code = 'DOWNSTREAM_BLOCKED';
-              blockedErr.retryable = false;
-              return callback(blockedErr);
-            }
-          }
-
-          callback(null, addrs);
-        });
-      },
+      lookup: validatedLookup,
     },
   });
 }
@@ -171,36 +225,31 @@ export async function deliverEvent({
     }
   }
 
-  // If custom lookup is injected, perform address validation
-  if (lookup && !net.isIP(cleanHost)) {
-    await new Promise((resolve, reject) => {
-      lookup(cleanHost, { all: true }, (err, addresses) => {
-        if (err) return reject(err);
-        const addrs = Array.isArray(addresses)
-          ? addresses
-          : [{ address: addresses, family: net.isIP(addresses) || 4 }];
-        for (const addr of addrs) {
-          const ip = typeof addr === 'string' ? addr : addr.address;
-          if (isBlockedAddress(ip, { production: isProduction, allowPrivate })) {
-            const blockedErr = new Error('Delivery blocked: downstream address is forbidden');
-            blockedErr.code = 'DOWNSTREAM_BLOCKED';
-            blockedErr.retryable = false;
-            return reject(blockedErr);
-          }
-        }
-        resolve(addrs);
-      });
-    });
-  }
-
-  // 2. Dispatch with pinned agent and manual redirect
-  const agent = createPinnedAgent({
+  // Use a single-shot validated lookup shared between pre-check (if injected) and undici connect
+  const pinnedLookup = createSingleShotValidatedLookup({
     production: isProduction,
     allowPrivate,
     lookup: lookup || dns.lookup,
   });
 
-  const chosenFetch = fetchImpl || globalThis.fetch;
+  // If custom lookup is injected, resolve & pin once upfront so mocked fetch paths also validate
+  if (lookup && !net.isIP(cleanHost)) {
+    await new Promise((resolve, reject) => {
+      pinnedLookup(cleanHost, { all: true }, (err, addresses) => {
+        if (err) return reject(err);
+        resolve(addresses);
+      });
+    });
+  }
+
+  // 2. Dispatch with pinned undici Agent and undici fetch (Node 20+ compatible dispatcher)
+  const agent = new Agent({
+    connect: {
+      lookup: pinnedLookup,
+    },
+  });
+
+  const chosenFetch = fetchImpl || undiciFetch;
 
   let res;
   try {
@@ -232,6 +281,9 @@ export async function deliverEvent({
       throw redErr;
     }
     throw err;
+  } finally {
+    await res?.body?.cancel?.().catch(() => {});
+    await agent.close().catch(() => {});
   }
 
   // 3. 3xx redirect detection

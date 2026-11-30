@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { describe, it, expect, vi } from 'vitest';
 import {
   computeBackoff,
@@ -274,6 +275,105 @@ describe('deliverEvent', () => {
         config: { NODE_ENV: 'production', ALLOW_PRIVATE_DOWNSTREAM: true },
       });
       expect(resProdAllowed.status).toBe(200);
+    });
+
+    it('delivers via default fetch and pinned agent to a real local HTTP server without fetch mock', async () => {
+      const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+      try {
+        const { port } = server.address();
+        const res = await deliverEvent({
+          event,
+          source: { downstreamUrl: `http://127.0.0.1:${port}/hook` },
+          attempt: 1,
+          config: { NODE_ENV: 'development', ALLOW_PRIVATE_DOWNSTREAM: false },
+        });
+        expect(res.status).toBe(200);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it('resolves DNS strictly once during real HTTP delivery so a second rebind answer is never used', async () => {
+      let receivedCount = 0;
+      const server = http.createServer((req, res) => {
+        receivedCount++;
+        res.writeHead(204);
+        res.end();
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+      try {
+        const { port } = server.address();
+        let lookupCalls = 0;
+        const rebindLookup = (hostname, opts, cb) => {
+          lookupCalls++;
+          if (lookupCalls === 1) {
+            return cb(null, [{ address: '127.0.0.1', family: 4 }]);
+          }
+          return cb(null, [{ address: '10.0.0.1', family: 4 }]);
+        };
+
+        const res = await deliverEvent({
+          event,
+          source: { downstreamUrl: `http://rebind.test.invalid:${port}/hook` },
+          attempt: 1,
+          lookup: rebindLookup,
+          config: { NODE_ENV: 'production', ALLOW_PRIVATE_DOWNSTREAM: true },
+        });
+
+        expect(res.status).toBe(204);
+        expect(lookupCalls).toBe(1);
+        expect(receivedCount).toBe(1);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it('blocks 3xx redirects from a real HTTP server without contacting Location target', async () => {
+      let trapHits = 0;
+      const trapServer = http.createServer((req, res) => {
+        trapHits++;
+        res.writeHead(200);
+        res.end();
+      });
+      await new Promise((resolve) => trapServer.listen(0, '127.0.0.1', resolve));
+
+      const redirectServer = http.createServer((req, res) => {
+        const { port: trapPort } = trapServer.address();
+        res.writeHead(302, { Location: `http://127.0.0.1:${trapPort}/secret` });
+        res.end();
+      });
+      await new Promise((resolve) => redirectServer.listen(0, '127.0.0.1', resolve));
+
+      try {
+        const { port } = redirectServer.address();
+        let caught;
+        try {
+          await deliverEvent({
+            event,
+            source: { downstreamUrl: `http://127.0.0.1:${port}/start` },
+            attempt: 1,
+            config: { NODE_ENV: 'development', ALLOW_PRIVATE_DOWNSTREAM: false },
+          });
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeDefined();
+        expect(caught.code).toBe('DOWNSTREAM_REDIRECT');
+        expect(caught.retryable).toBe(false);
+        expect(trapHits).toBe(0);
+      } finally {
+        await Promise.all([
+          new Promise((resolve) => redirectServer.close(resolve)),
+          new Promise((resolve) => trapServer.close(resolve)),
+        ]);
+      }
     });
   });
 });

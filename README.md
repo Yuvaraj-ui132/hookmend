@@ -245,7 +245,7 @@ The project incorporates comprehensive unit, integration, chaos, and load testin
 
 | Command | Target / Scope | Validation Objective |
 | --- | --- | --- |
-| `npm test` | Vitest (32 suites, 325 tests) | In-memory validation of adapters, routes, diff engines, and queue abstractions without external dependencies. |
+| `npm test` | Vitest (34 suites, 371 tests) | In-memory validation of adapters, routes, diff engines, UI components, and queue abstractions without external dependencies. |
 | `npm run exit-test:phase1` | Integration (Docker required) | Verifies raw-body HMAC verification, database persistence, and deduplication under load. |
 | `npm run exit-test:phase2` | Integration (Docker required) | Validates BullMQ queue dispatch, Ajv schema validation, downstream HTTP delivery, and retry backoffs. |
 | `npm run exit-test:phase3a` | Integration (Docker required) | Validates drift isolation, baseline schema synthesis, AI containment fallback, and transactional activation. |

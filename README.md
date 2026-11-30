@@ -10,8 +10,8 @@ A webhook gateway that verifies, stores, validates, and delivers webhooks while 
 ## Highlights
 
 - **381 automated Vitest tests across 34 files** pass locally via `npm test` without requiring Docker.
-- **7 of 7 Docker chaos scenarios** pass on commit dc1bf74, recovering from worker kills, Redis downtime and flushes, 100-way dedup races, downstream 503s, and AI rate limits.
-- **7,045 of 7,045 load-test events** were accepted and delivered with 0 errors and 0 dead letters up to 100 RPS on commit f1a215d.
+- **7 of 7 Docker chaos scenarios** pass on commit 2052713, recovering from worker kills, Redis downtime and flushes, 100-way dedup races, downstream 503s, and AI rate limits.
+- **7,045 of 7,045 load-test events** were accepted and delivered with 0 errors and 0 dead letters up to 100 RPS on commit 2052713.
 - **2 ingest guards run before HTTP 200:** timing-safe raw-body HMAC-SHA256 signature verification with replay timestamps and compound unique deduplication in MongoDB.
 - **5 delivery retries** execute with exponential backoff, consumer dedup headers, connect-time DNS pinning, and strict redirect blocking.
 - **1 human approval step gates every schema update:** drifted payloads enter quarantine, structural diffs strip PII, candidate schemas replay up to 1,000 events in memory, and schema promotion runs inside a MongoDB transaction.
@@ -233,37 +233,37 @@ No linter script is configured in `package.json`. GitHub Actions (`.github/workf
 ## Measured Results
 
 > Single laptop, API in-process, local Docker services; not production capacity.
-> **Note:** These Docker suites were **not rerun** on later commits (including SSRF DNS pinning and dashboard updates); commit hashes below record when they were measured.
+> Results below were measured on commit `2052713` (`2026-11-30`); full generated reports are in [`docs/CHAOS.md`](docs/CHAOS.md) and [`docs/PERF.md`](docs/PERF.md).
 
-### Chaos Test Suite Results (Measured on commit `dc1bf74`, `2026-10-25`)
+### Chaos Test Suite Results (Measured on commit `2052713`, `2026-11-30`)
 
-Full report in [`docs/CHAOS.md`](docs/CHAOS.md). Environment: `Windows_NT 10.0.26300`, `Node v24.16.0`, `Intel Core i5-8350U (8 cores)`, `16 GB RAM`, chaos worker knobs (`lockDuration=4000ms`, `stalledInterval=2000ms`, `maxStalledCount=3`, `STALE_JOB_THRESHOLD_MS=10000`).
+Full report in [`docs/CHAOS.md`](docs/CHAOS.md). Environment: `Windows_NT 10.0.26300`, `Node v24.16.0`, `Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz (8 cores)`, `16 GB RAM`, chaos worker knobs (`lockDuration=4000ms`, `stalledInterval=2000ms`, `maxStalledCount=3`, `STALE_JOB_THRESHOLD_MS=10000ms`).
 
 | Scenario | Injected Fault | Assertion | Result | Recovery (s) |
 | --- | --- | --- | --- | --- |
-| C1 | Worker SIGKILL mid-delivery (receiver slow 3s) | All 20 delivered, 20 docs, 0 dead, receiver saw each id >= 1 | PASS — 20/20 delivered, 5 ids seen >1 (at-least-once), recovery 2848ms | 3 |
-| C2 | Redis stopped during ingest | All 20 HTTP 200 < 3000ms, 20 stored `received`, all delivered after restart | PASS — 20/20 HTTP 200 while Redis down; all 20 delivered in 6s post-restart (11s total) | 6 |
-| C3 | Redis `FLUSHALL` while events in flight | All 30 delivered, 0 dead, 0 stuck non-terminal | PASS — 30/30 delivered after `FLUSHALL`; 0 duplicate deliveries; 3118ms total | 3 |
-| C4 | 100 concurrent requests with same delivery id | 1 doc, 1 not-dedup, 99 dedup, receiver saw 1 request | PASS — 1 unique doc, 1 not-dedup, 99 dedup, receiver saw 1 request | 1 |
-| C5 | Downstream 503 for ~3s (< retry window) | All 20 delivered, 0 dead | PASS — 20/20 delivered, 0 dead, attempt distribution `{"3":20}` | 1 |
-| C6 | Downstream 503 until all dead, then requeue | All go `dead`; requeue via admin API; all delivered | PASS — 20 dead; requeued 20; 20/20 delivered after recovery | 10 |
-| C7 | Fake AI client throws 429-style error | Proposal has `aiUsed=false`, `aiFailureReason=AI_RATE_LIMITED`; baseline exists | PASS — Proposal created with `aiUsed=false`, `aiFailureReason=AI_RATE_LIMITED`; baseline replay covered 1 event | 16 |
+| C1 | Worker SIGKILL mid-delivery (receiver slow 3s) | All 20 delivered, exactly 20 docs, 0 dead, receiver saw each id >= 1 | PASS — 20/20 delivered, 5 ids seen >1 (at-least-once), recovery 2185ms | 2 |
+| C2 | Redis stopped during ingest | All 20 HTTP 200 < 3000ms, 20 stored `received`, all delivered after Redis restart | PASS — 20/20 HTTP 200 while Redis down; all 20 delivered in 2s post-restart (8s total) | 2 |
+| C3 | Redis `FLUSHALL` while events in flight | All 30 delivered, 0 dead, 0 stuck in any non-terminal state | PASS — 30/30 delivered after Redis `FLUSHALL`; 0 duplicate deliveries (at-least-once); 4714ms total | 5 |
+| C4 | 100 concurrent requests with same delivery id | 1 doc, 1 not-dedup, 99 dedup, receiver saw exactly 1 request | PASS — 1 unique doc, 1 not-dedup, 99 dedup, receiver saw 1 request | 3 |
+| C5 | Downstream 503 for ~3s (shorter than retry window) | All 20 delivered, 0 dead | PASS — 20/20 delivered, 0 dead, attempt distribution `{"3":20}` | 2 |
+| C6 | Downstream 503 until all events dead, then requeue | All go `dead`; requeue via admin API; all delivered | PASS — 20 events went dead; requeued 20; all 20 delivered after recovery | 14 |
+| C7 | Fake AI client always throws 429-style error | Proposal with `aiUsed=false`, `aiFailureReason=AI_RATE_LIMITED`; no crash; baseline schema exists | PASS — Proposal created with `aiUsed=false`, `aiFailureReason=AI_RATE_LIMITED`; baseline replay covered 1 events | 16 |
 
-### Performance Load Test Results (Measured on commit `f1a215d`, `2026-10-25`)
+### Performance Load Test Results (Measured on commit `2052713`, `2026-11-30`)
 
-Full report in [`docs/PERF.md`](docs/PERF.md). Environment: `Windows_NT 10.0.26300`, `Node v24.16.0`, `Intel Core i5-8350U (8 cores)`, `16 GB RAM`.
+Full report in [`docs/PERF.md`](docs/PERF.md). Environment: `Windows_NT 10.0.26300`, `Node v24.16.0`, `Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz (8 cores)`, `16 GB RAM`.
 
 | Target RPS | Config Duration (s) | Actual Elapsed (s) | Attempted | Accepted | Errors | Achieved RPS | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 | 30 | 30 | 299 | 299 | 0 | 10 | 11 | 19 | 597 | 744 |
-| 25 | 30 | 30 | 749 | 749 | 0 | 25 | 10 | 26 | 173 | 352 |
-| 50 | 30 | 30 | 1499 | 1499 | 0 | 50 | 11 | 147 | 424 | 561 |
-| 100 | 30 | 30 | 2999 | 2999 | 0 | 99.9 | 17 | 69 | 189 | 492 |
-| baseline (~8.33) | 180 | 180 | 1499 | 1499 | 0 | 8.3 | 8 | 13 | 31 | 108 |
+| 10 | 30 | 30 | 299 | 299 | 0 | 10 | 24 | 41 | 104 | 202 |
+| 25 | 30 | 30 | 749 | 749 | 0 | 25 | 12 | 22 | 29 | 128 |
+| 50 | 30 | 30 | 1499 | 1499 | 0 | 50 | 12 | 16 | 38 | 122 |
+| 100 | 30 | 30.1 | 2999 | 2999 | 0 | 99.8 | 15 | 25 | 60 | 131 |
+| baseline (~8.33 target) | 180 | 180 | 1499 | 1499 | 0 | 8.3 | 20 | 35 | 46 | 120 |
 
 - **Baseline rate:** `499.7` events/min (`1,499/1,499` HTTP `200`, `0` errors over `180s`)
 - **Total across all stages:** `7,045` attempted, `7,045` accepted, `7,045` delivered, `0` dead
-- **Queue drain time after load:** `2,030 ms` (`2s`), max sampled queue depth: `0`
+- **Queue drain time after load:** `2,051 ms` (`2s`), max sampled queue depth: `0`
 
 ---
 

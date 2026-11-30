@@ -2,8 +2,8 @@
 
 > **Important**: These numbers were measured on a single laptop with the API server, MongoDB, and Redis all running locally. They are **not** production capacity numbers and should not be treated as such. Infrastructure latency, network hops, and multi-tenant load will differ significantly in production.
 
-Generated: 2026-10-25T13:14:25.432Z
-Commit: f1a215d
+Generated: 2026-11-30T15:56:32.983Z
+Commit: 2052713
 OS: Windows_NT 10.0.26300
 Node: v24.16.0
 CPU: Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz (8 cores)
@@ -24,11 +24,11 @@ RAM: 16 GB
 
 | Target RPS | Config Duration (s) | Actual Elapsed (s) | Attempted | Accepted | Errors | Achieved RPS | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 10 | 30 | 30 | 299 | 299 | 0 | 10 | 11 | 19 | 597 | 744 |
-| 25 | 30 | 30 | 749 | 749 | 0 | 25 | 10 | 26 | 173 | 352 |
-| 50 | 30 | 30 | 1499 | 1499 | 0 | 50 | 11 | 147 | 424 | 561 |
-| 100 | 30 | 30 | 2999 | 2999 | 0 | 99.9 | 17 | 69 | 189 | 492 |
-| baseline (~8.33 target) | 180 | 180 | 1499 | 1499 | 0 | 8.3 | 8 | 13 | 31 | 108 |
+| 10 | 30 | 30 | 299 | 299 | 0 | 10 | 24 | 41 | 104 | 202 |
+| 25 | 30 | 30 | 749 | 749 | 0 | 25 | 12 | 22 | 29 | 128 |
+| 50 | 30 | 30 | 1499 | 1499 | 0 | 50 | 12 | 16 | 38 | 122 |
+| 100 | 30 | 30.1 | 2999 | 2999 | 0 | 99.8 | 15 | 25 | 60 | 131 |
+| baseline (~8.33 target) | 180 | 180 | 1499 | 1499 | 0 | 8.3 | 20 | 35 | 46 | 120 |
 
 ## Baseline Measurement
 
@@ -42,7 +42,7 @@ RAM: 16 GB
 
 ## Drain & Pipeline
 
-- Time to drain: 2030ms (2s)
+- Time to drain: 2051ms (2s)
 - Queue depth sampling interval: 1000ms
 - Max queue depth sampled: 0 (waiting+active+delayed)
 - Total attempted across all stages: 7045

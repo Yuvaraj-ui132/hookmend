@@ -295,11 +295,8 @@ Full report in [`docs/PERF.md`](docs/PERF.md). Environment: `Windows_NT 10.0.263
 
 ### Known Limitations
 
-1. **Single Worker Instance Reconciliation:** Background reconciliation assumes one worker process without distributed locking (`Redlock` or Mongo leases); running multiple workers concurrently can issue duplicate reconciliation sweeps.
-2. **In-Memory SSE Hub:** The ChangeStream SSE broadcaster stores subscriber sockets per API process without Redis Pub/Sub fan-out across horizontal API instances.
-3. **No SSE Replay Buffer:** Disconnected SSE clients must refetch state on reconnect; missed events are not replayed from Redis.
-4. **Static Admin Bearer Token:** Admin endpoints use a shared static bearer token rather than per-user RBAC or JWTs.
-5. **Free-Tier Tuning:** Connection pools and rate defaults assume local development or small tiers (such as MongoDB Atlas M0).
+1. **Static Admin Bearer Token:** Admin endpoints use a shared static bearer token rather than per-user RBAC or JWTs.
+2. **Free-Tier Tuning:** Connection pools and rate defaults assume local development or small tiers (such as MongoDB Atlas M0).
 
 ### Current Dependency Advisories
 
@@ -331,20 +328,6 @@ From local runs of `npm audit --omit=dev --audit-level=high` and `npm audit`:
 ```
 
 ---
-
-## Roadmap
-
-Tracked in [`docs/SPEC.md`](docs/SPEC.md):
-
-- [x] Phase 1: Core ingest, raw-body HMAC adapters, MongoDB persistence, unique deduplication.
-- [x] Phase 2: BullMQ queues, Ajv validation worker, exponential backoff delivery, dead-letter transitions.
-- [x] Phase 3A: Quarantine state machine, structural diffing, baseline & redacted Gemini proposals, in-memory replay, atomic promotion.
-- [x] Phase 3B: Shared ChangeStream SSE hub, React dashboard, SSRF URL guards, webhook simulator.
-- [x] Phase 4: Chaos test suite (C1–C7), load test benchmarks, GitHub Actions CI.
-- [x] Downstream DNS Pinning: Connect-time IP validation via `undici.Agent` custom lookup and 3xx redirect blocking (`D57`).
-- [ ] Distributed Leader Election: Redis/Mongo locking for multi-worker reconciliation.
-- [ ] Redis Pub/Sub SSE Fan-out: Cross-instance SSE broadcast for horizontal API scaling.
-- [ ] Upgrade Dashboard to React Router v7: Resolve remaining moderate dependency advisories.
 
 ---
 

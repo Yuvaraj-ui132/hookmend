@@ -9,8 +9,17 @@ import { Router } from 'express';
 
 export function createHealthRouter({ db, queue, config, watcher = null, sseClientCount = () => 0 }) {
   const router = Router();
+  const parsedTtl = parseInt(config?.HEALTH_CACHE_MS ?? '2000', 10);
+  const cacheTtlMs = Number.isInteger(parsedTtl) && parsedTtl >= 0 ? parsedTtl : 2000;
+  let cachedHealth = null;
+  let cachedAt = 0;
 
   router.get('/health', async (req, res) => {
+    const now = Date.now();
+    if (cacheTtlMs > 0 && cachedHealth && (now - cachedAt) < cacheTtlMs) {
+      return res.json(cachedHealth);
+    }
+
     let mongoStatus = 'disconnected';
     try {
       await db.command({ ping: 1 });
@@ -38,7 +47,7 @@ export function createHealthRouter({ db, queue, config, watcher = null, sseClien
       (redisStatus === 'connected' || redisStatus === 'not_configured');
     const status = isOk ? 'ok' : 'degraded';
 
-    res.json({
+    const payload = {
       status,
       uptime: Math.floor(process.uptime()),
       mongo: mongoStatus,
@@ -47,7 +56,12 @@ export function createHealthRouter({ db, queue, config, watcher = null, sseClien
       sseClients: typeof sseClientCount === 'function' ? sseClientCount() : 0,
       version: config.VERSION || '0.4.0',
       timestamp: new Date().toISOString(),
-    });
+    };
+
+    cachedHealth = payload;
+    cachedAt = now;
+
+    res.json(payload);
   });
 
   return router;

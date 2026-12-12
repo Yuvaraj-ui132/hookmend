@@ -9,6 +9,7 @@ import express from 'express';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { createCorsMiddleware } from './middleware/cors.js';
+import { createRateLimiter } from './middleware/rateLimit.js';
 import { secureHeaders } from './middleware/secureHeaders.js';
 import { createHealthRouter } from './routes/health.js';
 import { createIngestRouter } from './routes/ingest.js';
@@ -37,6 +38,15 @@ export function createApp({ db, queue, config, watcher = null }) {
 
   // Secure headers — D54(d): applied to all /api responses
   app.use('/api', secureHeaders);
+
+  // Admin & SSE route rate limit (per IP, configurable via ADMIN_RATE_LIMIT_MAX)
+  const adminLimiter = createRateLimiter({
+    windowMs: config?.ADMIN_RATE_LIMIT_WINDOW_MS ?? 60000,
+    max: config?.ADMIN_RATE_LIMIT_MAX ?? 120,
+    keyGenerator: (req) => req.ip,
+    skip: (req) => req.method === 'OPTIONS',
+  });
+  app.use('/api', adminLimiter);
 
   // Routes
   app.use(createHealthRouter({ db, queue, config, watcher, sseClientCount: getClientCount }));

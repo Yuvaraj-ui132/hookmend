@@ -408,4 +408,75 @@ describe('API Config Defaults', () => {
       else process.env.MONGODB_URI = prevUri;
     }
   });
+
+  it('caches GET /health for 2000ms before querying MongoDB and Redis again', async () => {
+    const dbPing = vi.fn().mockResolvedValue({ ok: 1 });
+    const queuePing = vi.fn().mockResolvedValue(true);
+    const { createHealthRouter } = await import('../../src/routes/health.js');
+    const express = (await import('express')).default;
+    const app = express();
+    app.use(createHealthRouter({
+      db: { command: dbPing },
+      queue: { ping: queuePing },
+      config: { VERSION: '0.4.0' },
+    }));
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-12T10:00:00.000Z'));
+      const r1 = await supertest(app).get('/health');
+      expect(r1.status).toBe(200);
+      expect(dbPing).toHaveBeenCalledTimes(1);
+      expect(queuePing).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(new Date('2026-12-12T10:00:01.000Z'));
+      const r2 = await supertest(app).get('/health');
+      expect(r2.status).toBe(200);
+      expect(r2.body.timestamp).toBe(r1.body.timestamp);
+      expect(dbPing).toHaveBeenCalledTimes(1);
+      expect(queuePing).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(new Date('2026-12-12T10:00:02.500Z'));
+      const r3 = await supertest(app).get('/health');
+      expect(r3.status).toBe(200);
+      expect(r3.body.timestamp).not.toBe(r1.body.timestamp);
+      expect(dbPing).toHaveBeenCalledTimes(2);
+      expect(queuePing).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('Admin /api Rate Limiting', () => {
+  let ctx;
+
+  beforeAll(async () => {
+    ctx = await buildApp({
+      ADMIN_RATE_LIMIT_MAX: 3,
+      ADMIN_RATE_LIMIT_WINDOW_MS: 60000,
+    });
+  });
+
+  afterAll(async () => {
+    await ctx.client?.close();
+    await ctx.mongod?.stop();
+  });
+
+  it('enforces ADMIN_RATE_LIMIT_MAX on /api routes with flat 429 RATE_LIMITED error', async () => {
+    const authHeader = `Bearer ${ctx.config.ADMIN_API_TOKEN}`;
+    for (let i = 0; i < 3; i++) {
+      const okRes = await supertest(ctx.app)
+        .get('/api/sources')
+        .set('Authorization', authHeader);
+      expect(okRes.status).toBe(200);
+    }
+
+    const limitedRes = await supertest(ctx.app)
+      .get('/api/sources')
+      .set('Authorization', authHeader);
+    expect(limitedRes.status).toBe(429);
+    expect(limitedRes.body.error).toBe('RATE_LIMITED');
+    expect(limitedRes.headers['x-content-type-options']).toBe('nosniff');
+  });
 });

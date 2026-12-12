@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: hookmend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: MONGO_MAX_POOL_SIZE
+        value: "5"
+      - key: ADMIN_RATE_LIMIT_MAX
+        value: "120"
+      - key: ALLOW_PRIVATE_DOWNSTREAM
+        value: "false"
+      - key: ENABLE_SIMULATOR_API
+        value: "false"
+      - key: ENABLE_AI
+        value: "false"
+      - key: MONGODB_URI
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ADMIN_API_TOKEN
+        sync: false
+      - key: OUTGOING_SIGNING_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DASHBOARD_ORIGINS
+        sync: false

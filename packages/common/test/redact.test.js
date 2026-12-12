@@ -3,7 +3,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { Writable } from 'node:stream';
 import { redactSchema } from '../src/redact.js';
+import { createLogger } from '../src/logger.js';
 
 describe('redactSchema', () => {
   it('keeps allowed keys: type, properties, required, items, additionalProperties, anyOf, oneOf, allOf, format', () => {
@@ -119,5 +121,39 @@ describe('redactSchema', () => {
     const str = JSON.stringify(result);
     expect(str).not.toContain('actual_secret_value_12345');
     expect(str).not.toContain('secret_value_67890');
+  });
+});
+
+describe('createLogger header redaction', () => {
+  it('redacts x-hookmend-signature, x-gateway-signature, x-hub-signature-256, and authorization', () => {
+    const chunks = [];
+    const dest = new Writable({
+      write(chunk, _enc, cb) {
+        chunks.push(chunk.toString());
+        cb();
+      },
+    });
+    const log = createLogger({}, dest);
+
+    log.info(
+      {
+        headers: {
+          authorization: 'Bearer secret-token',
+          'x-gateway-signature': 'sha256=abc',
+          'x-hub-signature-256': 'sha256=def',
+          'x-hookmend-signature': 'sha256=ghi',
+          'x-hookmend-event-id': 'evt_1',
+        },
+      },
+      'delivery log'
+    );
+
+    expect(chunks.length).toBe(1);
+    const parsed = JSON.parse(chunks[0]);
+    expect(parsed.headers.authorization).toBe('[REDACTED]');
+    expect(parsed.headers['x-gateway-signature']).toBe('[REDACTED]');
+    expect(parsed.headers['x-hub-signature-256']).toBe('[REDACTED]');
+    expect(parsed.headers['x-hookmend-signature']).toBe('[REDACTED]');
+    expect(parsed.headers['x-hookmend-event-id']).toBe('evt_1');
   });
 });

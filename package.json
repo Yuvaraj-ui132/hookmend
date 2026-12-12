@@ -19,6 +19,7 @@
     "chaos": "node packages/worker/scripts/chaos.js",
     "load-test": "node packages/worker/scripts/load-test.js",
     "seed": "node infra/seed/seed.js",
+    "start:cloud": "node start-cloud.js",
     "dev": "npm run dev --workspace=packages/api",
     "dev:dashboard": "npm run dev --workspace=packages/dashboard",
     "build:dashboard": "npm run build --workspace=packages/dashboard"

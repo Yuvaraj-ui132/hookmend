@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 import {
   computeBackoff,
@@ -374,6 +375,52 @@ describe('deliverEvent', () => {
           new Promise((resolve) => trapServer.close(resolve)),
         ]);
       }
+    });
+  });
+
+  describe('Outgoing webhook HMAC signing', () => {
+    const event = { eventId: 'evt_sig_1', eventType: 'payment.created', payload: { orderId: 'ord-1', amount: 500 } };
+    const source = { downstreamUrl: 'http://downstream.test/webhook' };
+
+    it('omits signature and timestamp headers when OUTGOING_SIGNING_SECRET is empty or unset', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+      await deliverEvent({
+        event,
+        source,
+        attempt: 1,
+        fetch: fakeFetch,
+        config: { OUTGOING_SIGNING_SECRET: '' },
+      });
+
+      const sentHeaders = fakeFetch.mock.calls[0][1].headers;
+      expect(sentHeaders['x-hookmend-signature']).toBeUndefined();
+      expect(sentHeaders['x-hookmend-timestamp']).toBeUndefined();
+    });
+
+    it('attaches x-hookmend-timestamp and valid sha256 x-hookmend-signature when OUTGOING_SIGNING_SECRET is configured', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+      const secret = 'super-secret-outgoing-key';
+      const fixedNow = 1796130000123;
+
+      await deliverEvent({
+        event,
+        source,
+        attempt: 2,
+        fetch: fakeFetch,
+        config: { OUTGOING_SIGNING_SECRET: secret },
+        now: () => fixedNow,
+      });
+
+      const [, fetchOpts] = fakeFetch.mock.calls[0];
+      const expectedBody = JSON.stringify(event.payload);
+      const expectedDigest = crypto
+        .createHmac('sha256', secret)
+        .update(`${fixedNow}.${expectedBody}`)
+        .digest('hex');
+
+      expect(fetchOpts.body).toBe(expectedBody);
+      expect(fetchOpts.headers['x-hookmend-timestamp']).toBe(String(fixedNow));
+      expect(fetchOpts.headers['x-hookmend-signature']).toBe(`sha256=${expectedDigest}`);
     });
   });
 });

@@ -50,6 +50,7 @@ export function startReconcileLoop({ db, queue, config = {}, logger = console })
 export async function startWorkerApp(overrides = {}) {
   const config = {
     ...DEFAULT_CONFIG,
+    NODE_ENV: process.env.NODE_ENV || 'development',
     MONGODB_URI: process.env.MONGODB_URI,
     REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
     QUEUE_PREFIX: process.env.QUEUE_PREFIX || DEFAULT_CONFIG.QUEUE_PREFIX,
@@ -69,17 +70,32 @@ export async function startWorkerApp(overrides = {}) {
     PROCESS_EVENT_BACKOFF_BASE_MS: process.env.PROCESS_EVENT_BACKOFF_BASE_MS,
     PROCESS_EVENT_BACKOFF_MAX_MS: process.env.PROCESS_EVENT_BACKOFF_MAX_MS,
     PROCESS_EVENT_ATTEMPTS: process.env.PROCESS_EVENT_ATTEMPTS,
+    OUTGOING_SIGNING_SECRET: process.env.OUTGOING_SIGNING_SECRET || DEFAULT_CONFIG.OUTGOING_SIGNING_SECRET,
+    MONGO_MAX_POOL_SIZE: process.env.MONGO_MAX_POOL_SIZE
+      ? parseInt(process.env.MONGO_MAX_POOL_SIZE, 10)
+      : DEFAULT_CONFIG.MONGO_MAX_POOL_SIZE,
     ENABLE_AI: process.env.ENABLE_AI === 'true',
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     GEMINI_MODEL: process.env.GEMINI_MODEL,
     ...overrides.config,
   };
 
+  if (!overrides.db && !config.MONGODB_URI) {
+    throw new Error('MONGODB_URI environment variable is required');
+  }
+
+  if (config.NODE_ENV === 'production') {
+    const hasExplicitRedis = Boolean(overrides.queue || overrides.config?.REDIS_URL || process.env.REDIS_URL);
+    if (!hasExplicitRedis) {
+      throw new Error('REDIS_URL environment variable is required in production');
+    }
+  }
+
   const logger = overrides.logger || createLogger({ level: config.LOG_LEVEL || 'info' });
 
   const mongoClient = overrides.db
     ? null
-    : await connectDb(config.MONGODB_URI);
+    : await connectDb(config.MONGODB_URI, { maxPoolSize: config.MONGO_MAX_POOL_SIZE });
   const db = overrides.db || mongoClient.db();
 
   const queue = overrides.queue || createBullQueue({

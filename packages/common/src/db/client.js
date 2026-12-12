@@ -10,15 +10,22 @@ const clients = new Map();
 /**
  * Connect (or return existing) MongoClient and create indexes idempotently.
  * @param {string} [uri] - MongoDB connection URI (optional; uses process.env.MONGODB_URI)
+ * @param {{ maxPoolSize?: number }} [options]
  * @returns {Promise<MongoClient>}
  */
-export async function connectDb(uri) {
+export async function connectDb(uri, options = {}) {
   const connectionUri = uri || process.env.MONGODB_URI;
   if (!connectionUri) throw new Error('MONGODB_URI is required');
 
   if (clients.has(connectionUri)) return clients.get(connectionUri);
 
-  const mongoClient = new MongoClient(connectionUri);
+  const parsedPool = parseInt(
+    options.maxPoolSize ?? process.env.MONGO_MAX_POOL_SIZE ?? '5',
+    10
+  );
+  const maxPoolSize = Number.isInteger(parsedPool) && parsedPool > 0 ? parsedPool : 5;
+
+  const mongoClient = new MongoClient(connectionUri, { maxPoolSize });
   await mongoClient.connect();
   clients.set(connectionUri, mongoClient);
 

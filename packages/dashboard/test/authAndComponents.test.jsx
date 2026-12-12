@@ -252,16 +252,19 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
   });
 
   describe('GuidedDemo page (D41, D46)', () => {
-    it('uses { sourceSlug, drift, count, duplicates } and reads { sent, accepted, deduplicated, statuses } in Steps 1 & 2', async () => {
+    it('dispatches payment presets matching POST /api/simulate contract and updates Recent Transfers', async () => {
       sessionStorage.setItem('hm_token', 'test-tok');
-      apiGet
-        .mockResolvedValueOnce({
-          sources: [
-            { _id: 'src-gh-1', slug: 'github-main', adapter: 'github' },
-            { _id: 'src-sim-1', slug: 'sim-payments', adapter: 'generic-hmac' },
-          ],
-        })
-        .mockResolvedValueOnce({ items: [] });
+      apiGet.mockImplementation((url) => {
+        if (url.startsWith('/api/sources')) {
+          return Promise.resolve({
+            sources: [
+              { _id: 'src-gh-1', slug: 'github-main', adapter: 'github' },
+              { _id: 'src-sim-1', slug: 'sim-payments', adapter: 'generic-hmac' },
+            ],
+          });
+        }
+        return Promise.resolve({ items: [] });
+      });
 
       apiPost
         .mockResolvedValueOnce({ sent: 1, accepted: 1, deduplicated: 0, statuses: { 200: 1 } })
@@ -278,10 +281,13 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByRole('option', { name: /sim-payments/i })).toBeInTheDocument();
+        expect(screen.getByText(/Aarav Sharma \(Verified Bank\)/i)).toBeInTheDocument();
       });
 
-      fireEvent.click(screen.getByRole('button', { name: /Send valid event/i }));
+      // Select Aarav Sharma (drift: none) + ₹5,000 and send payment
+      fireEvent.click(screen.getByRole('button', { name: /Aarav Sharma/i }));
+      fireEvent.click(screen.getByRole('button', { name: '₹5,000' }));
+      fireEvent.click(screen.getByRole('button', { name: /Send Payment/i }));
 
       await waitFor(() => {
         expect(apiPost).toHaveBeenNthCalledWith(1, '/api/simulate', 'test-tok', {
@@ -293,7 +299,9 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
         expect(screen.getByText(/1\/1 accepted \(HTTP 200 × 1\)/i)).toBeInTheDocument();
       });
 
-      fireEvent.click(screen.getByRole('button', { name: /Send drifted event/i }));
+      // Select Maya Lin (drift: add_currency) and send payment
+      fireEvent.click(screen.getByRole('button', { name: /Maya Lin/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Send Payment/i }));
 
       await waitFor(() => {
         expect(apiPost).toHaveBeenNthCalledWith(2, '/api/simulate', 'test-tok', {
@@ -302,14 +310,175 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
           count: 1,
           duplicates: 0,
         });
-        expect(screen.getByText(/Drift summary \(add_currency\):/i)).toBeInTheDocument();
+        expect(screen.getByText(/Recent Transfers \(2\)/i)).toBeInTheDocument();
       });
+    });
+
+    it('renders Gemini AI analysis, structural diff, replay summary, and approves/rejects proposals', async () => {
+      sessionStorage.setItem('hm_token', 'test-tok');
+      apiGet.mockImplementation((url) => {
+        if (url.startsWith('/api/sources')) {
+          return Promise.resolve({
+            sources: [{ _id: 'src-sim-1', slug: 'sim-payments', adapter: 'generic-hmac' }],
+          });
+        }
+        if (url.startsWith('/api/proposals')) {
+          return Promise.resolve({
+            items: [
+              {
+                _id: 'prop-demo-1',
+                sourceId: 'src-sim-1',
+                eventType: 'payment.created',
+                driftFingerprint: 'fp-demo-utr',
+                status: 'pending_review',
+                baseSchemaVersion: 1,
+                aiUsed: true,
+                aiConfidence: 0.94,
+                aiRationale: 'Bank added optional currency string and omitted required utr.',
+                breakingChanges: [{ path: '/utr', kind: 'required_field_removed' }],
+                diff: {
+                  added: ['/currency'],
+                  removed: ['/utr'],
+                  typeChanged: [],
+                },
+                replayResults: { passed: 2, failed: 0, total: 2 },
+                proposedSchema: { type: 'object', properties: { currency: { type: 'string' } } },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ items: [] });
+      });
+
+      apiPost.mockResolvedValue({ ok: true, newSchemaVersion: 2, requeuedEvents: 2 });
+
+      render(
+        <AuthProvider>
+          <SseProvider>
+            <MemoryRouter>
+              <GuidedDemo />
+            </MemoryRouter>
+          </SseProvider>
+        </AuthProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Gemini AI')).toBeInTheDocument();
+      });
+
+      expect(screen.getByText('94% confidence')).toBeInTheDocument();
+      expect(screen.getByText(/Bank added optional currency string/i)).toBeInTheDocument();
+      expect(screen.getByText(/Tested against 2\/2 stuck payments in memory/i)).toBeInTheDocument();
+      expect(screen.getByText('/currency')).toBeInTheDocument();
+      expect(screen.getByText('/utr')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Approve Fix & Redeliver Payment/i }));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /^Approve Fix & Redeliver$/i }));
+
+      await waitFor(() => {
+        expect(apiPost).toHaveBeenCalledWith('/api/proposals/prop-demo-1/approve', 'test-tok', {
+          currentSchemaVersion: 1,
+          allowPartial: false,
+        });
+        expect(screen.getByText(/Payment Redelivered/i)).toBeInTheDocument();
+      });
+    });
+
+    it('renders Deterministic Baseline fallback, supports Reject Proposal, and surfaces 404 simulator setup hint', async () => {
+      sessionStorage.setItem('hm_token', 'test-tok');
+      apiGet.mockImplementation((url) => {
+        if (url.startsWith('/api/sources')) {
+          return Promise.resolve({
+            sources: [{ _id: 'src-sim-1', slug: 'sim-payments', adapter: 'generic-hmac' }],
+          });
+        }
+        if (url.startsWith('/api/proposals')) {
+          return Promise.resolve({
+            items: [
+              {
+                _id: 'prop-demo-2',
+                sourceId: 'src-sim-1',
+                eventType: 'payment.created',
+                driftFingerprint: 'fp-demo-type',
+                status: 'pending_review',
+                baseSchemaVersion: 1,
+                aiUsed: false,
+                aiFailureReason: 'AI_DISABLED',
+                replay: { passed: 1, failed: 0, total: 1 },
+                proposedSchema: { type: 'object', properties: { amount: { type: ['integer', 'string'] } } },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ items: [] });
+      });
+
+      apiPost.mockResolvedValueOnce({ ok: true });
+
+      render(
+        <AuthProvider>
+          <SseProvider>
+            <MemoryRouter>
+              <GuidedDemo />
+            </MemoryRouter>
+          </SseProvider>
+        </AuthProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Deterministic Baseline')).toBeInTheDocument();
+      });
+
+      expect(screen.getByText('AI_DISABLED')).toBeInTheDocument();
+      expect(screen.getByText(/Tested against 1\/1 stuck payment in memory/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Reject Proposal/i }));
+      await waitFor(() => {
+        expect(apiPost).toHaveBeenCalledWith('/api/proposals/prop-demo-2/reject', 'test-tok', {});
+        expect(screen.getByRole('heading', { name: /Proposal Rejected/i })).toBeInTheDocument();
+      });
+
+      apiPost.mockRejectedValueOnce(Object.assign(new Error('HTTP 404'), { status: 404, code: 'NOT_FOUND' }));
+      fireEvent.click(screen.getByRole('button', { name: /Send Payment/i }));
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/Simulator API not enabled/i);
+      });
+    });
+
+    it('wires empty-sources Go to Sources button to navigate to /sources', async () => {
+      sessionStorage.setItem('hm_token', 'test-tok');
+      apiGet.mockImplementation((url) => {
+        if (url.startsWith('/api/sources')) return Promise.resolve({ sources: [] });
+        return Promise.resolve({ items: [] });
+      });
+
+      const { Routes, Route } = await import('react-router-dom');
+      render(
+        <AuthProvider>
+          <SseProvider>
+            <MemoryRouter initialEntries={['/demo']}>
+              <Routes>
+                <Route path="/demo" element={<GuidedDemo />} />
+                <Route path="/sources" element={<div>Sources Page Destination</div>} />
+              </Routes>
+            </MemoryRouter>
+          </SseProvider>
+        </AuthProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Go to Sources/i })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Go to Sources/i }));
+      expect(screen.getByText('Sources Page Destination')).toBeInTheDocument();
     });
   });
 
   describe('ErrorBoundary component', () => {
     it('catches render error and displays readable page error message with try again button', () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => { });
       function CrashingChild() {
         throw new Error('Test crash in Proposals page');
       }

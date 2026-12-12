@@ -14,7 +14,7 @@
 import net from 'node:net';
 import dns from 'node:dns';
 import { Agent, fetch as undiciFetch } from 'undici';
-import { isBlockedAddress } from '@hookmend/common';
+import { isBlockedAddress, signGenericHmac } from '@hookmend/common';
 
 /**
  * Computes exponential backoff: min(2^attemptsMade * baseMs, maxMs)
@@ -170,6 +170,7 @@ export async function deliverEvent({
   timeoutMs = 10000,
   config = {},
   lookup,
+  now = Date.now,
 }) {
   const signal = AbortSignal.timeout(timeoutMs);
 
@@ -250,18 +251,27 @@ export async function deliverEvent({
   });
 
   const chosenFetch = fetchImpl || undiciFetch;
+  const rawJsonBody = JSON.stringify(event.payload);
+  const headers = {
+    'content-type': 'application/json',
+    'x-hookmend-event-id': event.eventId,
+    'x-hookmend-event-type': event.eventType,
+    'x-hookmend-attempt': String(attempt),
+  };
+
+  const signingSecret = config.OUTGOING_SIGNING_SECRET ?? process.env.OUTGOING_SIGNING_SECRET;
+  if (signingSecret) {
+    const timestamp = String(now());
+    headers['x-hookmend-timestamp'] = timestamp;
+    headers['x-hookmend-signature'] = signGenericHmac(signingSecret, timestamp, rawJsonBody);
+  }
 
   let res;
   try {
     res = await chosenFetch(source.downstreamUrl, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-hookmend-event-id': event.eventId,
-        'x-hookmend-event-type': event.eventType,
-        'x-hookmend-attempt': String(attempt),
-      },
-      body: JSON.stringify(event.payload),
+      headers,
+      body: rawJsonBody,
       signal,
       redirect: 'manual',
       dispatcher: agent,

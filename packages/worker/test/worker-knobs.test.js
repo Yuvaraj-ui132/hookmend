@@ -113,3 +113,63 @@ describe('D49: Worker knob env var wiring', () => {
     expect(opts.maxStalledCount).toBe(1);
   });
 });
+
+describe('Worker fail-closed startup & MongoClient pool cap', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it('throws when MONGODB_URI is missing', async () => {
+    const { startWorkerApp } = await import('../src/main.js');
+    await expect(
+      startWorkerApp({ config: { MONGODB_URI: '' }, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } })
+    ).rejects.toThrow(/MONGODB_URI/);
+  });
+
+  it('throws in production when REDIS_URL is missing', async () => {
+    const prevRedis = process.env.REDIS_URL;
+    delete process.env.REDIS_URL;
+    try {
+      const { startWorkerApp } = await import('../src/main.js');
+      await expect(
+        startWorkerApp({
+          config: { NODE_ENV: 'production', MONGODB_URI: 'mongodb://localhost:27017/test' },
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        })
+      ).rejects.toThrow(/REDIS_URL/);
+    } finally {
+      if (prevRedis !== undefined) process.env.REDIS_URL = prevRedis;
+    }
+  });
+
+  it('defaults MongoClient maxPoolSize to 5 in @hookmend/common connectDb', async () => {
+    const ctorCalls = [];
+    vi.doMock('mongodb', () => ({
+      MongoClient: class MockMongoClient {
+        constructor(uri, opts) {
+          ctorCalls.push({ uri, opts });
+        }
+        async connect() {}
+        db() {
+          const mockColl = { createIndex: vi.fn().mockResolvedValue('ok') };
+          return { collection: () => mockColl };
+        }
+        async close() {}
+      },
+    }));
+
+    const prevPool = process.env.MONGO_MAX_POOL_SIZE;
+    delete process.env.MONGO_MAX_POOL_SIZE;
+    try {
+      const { connectDb, closeDb } = await import('../../common/src/db/client.js');
+      await connectDb('mongodb://localhost:27017/pool_cap_test');
+      expect(ctorCalls).toEqual([
+        { uri: 'mongodb://localhost:27017/pool_cap_test', opts: { maxPoolSize: 5 } },
+      ]);
+      await closeDb();
+    } finally {
+      if (prevPool !== undefined) process.env.MONGO_MAX_POOL_SIZE = prevPool;
+    }
+  });
+});

@@ -6,24 +6,29 @@
 
 import pino from 'pino';
 
-export function createLogger(options = {}) {
+export function createLogger(options = {}, destination = undefined) {
   const level = options.level || process.env.LOG_LEVEL || 'info';
 
-  return pino({
-    level,
-    redact: {
-      paths: [
-        'req.headers.authorization',
-        'req.headers["x-gateway-signature"]',
-        'req.headers["x-hub-signature-256"]',
-        'headers.authorization',
-        'headers["x-gateway-signature"]',
-        'headers["x-hub-signature-256"]',
-      ],
-      censor: '[REDACTED]',
+  return pino(
+    {
+      level,
+      redact: {
+        paths: [
+          'req.headers.authorization',
+          'req.headers["x-gateway-signature"]',
+          'req.headers["x-hub-signature-256"]',
+          'req.headers["x-hookmend-signature"]',
+          'headers.authorization',
+          'headers["x-gateway-signature"]',
+          'headers["x-hub-signature-256"]',
+          'headers["x-hookmend-signature"]',
+        ],
+        censor: '[REDACTED]',
+      },
+      ...options,
     },
-    ...options,
-  });
+    destination
+  );
 }
 
 const defaultLogger = createLogger();

@@ -15,9 +15,9 @@
  */
 
 import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
 import { createHash } from 'node:crypto';
 import { rawBodyMiddleware } from '../middleware/rawBody.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import { AppError } from '../middleware/errorHandler.js';
 import * as githubAdapter from '../adapters/github.js';
 import * as genericHmacAdapter from '../adapters/generic-hmac.js';
@@ -64,19 +64,10 @@ export function createIngestRouter({ db, queue, config }) {
   const router = Router();
 
   // Per-source rate limiter factory (slug:ip key, trust proxy set on app)
-  const limiter = rateLimit({
+  const limiter = createRateLimiter({
     windowMs: config.INGEST_RATE_LIMIT_WINDOW_MS,
     max: config.INGEST_RATE_LIMIT_MAX,
     keyGenerator: (req) => `${req.params.sourceSlug}:${req.ip}`,
-    standardHeaders: true,
-    legacyHeaders: false,
-    handler: (req, res) => {
-      res.status(429).json({
-        error: 'RATE_LIMITED',
-        message: 'Too many requests',
-        requestId: req.requestId,
-      });
-    },
   });
 
   const rawBody = rawBodyMiddleware(config.MAX_BODY_SIZE);

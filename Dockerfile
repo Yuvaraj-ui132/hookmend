@@ -1,0 +1,38 @@
+# Stage 1: Install production dependencies cleanly
+FROM node:20-alpine AS deps
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+COPY packages/api/package.json packages/api/
+COPY packages/common/package.json packages/common/
+COPY packages/worker/package.json packages/worker/
+COPY packages/dashboard/package.json packages/dashboard/
+COPY packages/simulator/package.json packages/simulator/
+
+RUN npm ci --omit=dev && \
+    mkdir -p /app/packages/api/node_modules /app/packages/common/node_modules /app/packages/worker/node_modules
+
+# Stage 2: Production runtime (single-container API + Worker for 512 MB free-tier)
+FROM node:20-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /app/packages/api/node_modules ./packages/api/node_modules
+COPY --from=deps /app/packages/common/node_modules ./packages/common/node_modules
+COPY --from=deps /app/packages/worker/node_modules ./packages/worker/node_modules
+
+COPY package.json start-cloud.js ./
+COPY packages/api/package.json ./packages/api/
+COPY packages/api/src ./packages/api/src
+COPY packages/common/package.json ./packages/common/
+COPY packages/common/src ./packages/common/src
+COPY packages/worker/package.json ./packages/worker/
+COPY packages/worker/src ./packages/worker/src
+COPY infra/seed ./infra/seed
+
+RUN chown -R node:node /app
+USER node
+
+EXPOSE 3000
+CMD ["node", "start-cloud.js"]

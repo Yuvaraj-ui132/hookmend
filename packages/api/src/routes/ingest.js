@@ -38,6 +38,44 @@ const ADAPTERS = {
   'generic-hmac': genericHmacAdapter,
 };
 
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_PAYLOAD_DEPTH = 20;
+
+/**
+ * Recursively strips prototype-pollution keys and enforces max nesting depth.
+ *
+ * @param {unknown} value
+ * @param {number} [depth=1]
+ * @param {number} [maxDepth=20]
+ * @returns {unknown}
+ */
+export function sanitizePayload(value, depth = 1, maxDepth = MAX_PAYLOAD_DEPTH) {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (depth > maxDepth) {
+    throw new AppError(
+      'INVALID_PAYLOAD',
+      `Payload nesting depth exceeds maximum of ${maxDepth} levels`,
+      400
+    );
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizePayload(item, depth + 1, maxDepth));
+  }
+  const clean = {};
+  for (const key of Object.keys(value)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    Object.defineProperty(clean, key, {
+      value: sanitizePayload(value[key], depth + 1, maxDepth),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return clean;
+}
+
 // Map adapter error codes to HTTP responses
 function mapAdapterError(error) {
   switch (error) {
@@ -128,6 +166,8 @@ export function createIngestRouter({ db, queue, config }) {
         if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
           throw new AppError('INVALID_JSON', 'Request body must be a JSON object', 400);
         }
+
+        payload = sanitizePayload(payload, 1, MAX_PAYLOAD_DEPTH);
 
         // ── 7. eventType ────────────────────────────────────────────────────
         let eventType = verification.eventType;

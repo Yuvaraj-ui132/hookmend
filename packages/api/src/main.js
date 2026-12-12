@@ -41,6 +41,8 @@ export async function startApiApp(overrides = {}) {
       logger.info({ port: config.PORT, env: config.NODE_ENV }, 'Hookmend API started');
       resolveListen(srv);
     });
+    srv.headersTimeout = 15000;
+    srv.requestTimeout = 30000;
     srv.once('error', rejectListen);
   });
 

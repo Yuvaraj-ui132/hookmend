@@ -441,3 +441,74 @@ describe('GET /health', () => {
     expect(typeof res.body.timestamp).toBe('string');
   });
 });
+
+// ─── Prototype Pollution, Nesting Depth, & Global Security Headers ───────────
+
+function buildNestedObject(depth) {
+  let obj = { leaf: 'ok' };
+  for (let i = 1; i < depth; i++) {
+    obj = { nested: obj };
+  }
+  return obj;
+}
+
+describe('Payload depth & prototype pollution guards + global security headers', () => {
+  it('accepts payloads up to 20 nesting levels and rejects > 20 levels with 400 INVALID_PAYLOAD', async () => {
+    const okPayload = buildNestedObject(20); // spread keeps root at depth 1 -> deepest leaf obj at depth 20
+    const okBody = JSON.stringify({ event: 'payment.created', ...okPayload });
+    const okHeaders = makeGenericHeaders(okBody, SECRET);
+    const okRes = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(okHeaders).send(okBody);
+    expect(okRes.status).toBe(200);
+
+    const tooDeepPayload = buildNestedObject(21); // 21 nested object levels > 20 max
+    const badDeliveryId = `deep-fail-${Date.now()}`;
+    const badBody = JSON.stringify({ event: 'payment.created', ...tooDeepPayload });
+    const badHeaders = makeGenericHeaders(badBody, SECRET, { deliveryId: badDeliveryId });
+
+    const badRes = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(badHeaders).send(badBody);
+    expect(badRes.status).toBe(400);
+    expect(badRes.body.error).toBe('INVALID_PAYLOAD');
+
+    const stored = await db.collection('events').findOne({ eventId: badDeliveryId });
+    expect(stored).toBeNull();
+  });
+
+  it('strips __proto__, constructor, and prototype keys recursively from ingested payloads', async () => {
+    const deliveryId = `proto-${Date.now()}`;
+    const rawJson =
+      '{"event":"payment.created","__proto__":{"polluted":"yes"},"nested":{"constructor":{"prototype":{"pwn":true}},"prototype":{"x":1},"safe":"value"}}';
+    const headers = makeGenericHeaders(rawJson, SECRET, { deliveryId });
+
+    const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(rawJson);
+    expect(res.status).toBe(200);
+    expect(({}).polluted).toBeUndefined();
+
+    const doc = await db.collection('events').findOne({ eventId: deliveryId });
+    expect(doc).not.toBeNull();
+    expect(Object.hasOwn(doc.payload, '__proto__')).toBe(false);
+    expect(Object.hasOwn(doc.payload, 'constructor')).toBe(false);
+    expect(Object.hasOwn(doc.payload, 'prototype')).toBe(false);
+    expect(Object.hasOwn(doc.payload.nested, 'constructor')).toBe(false);
+    expect(Object.hasOwn(doc.payload.nested, 'prototype')).toBe(false);
+    expect(doc.payload.nested.safe).toBe('value');
+  });
+
+  it('emits global security headers and omits X-Powered-By on /health and /ingest/:sourceSlug', async () => {
+    const healthRes = await request.get('/health');
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(healthRes.headers['x-frame-options']).toBe('DENY');
+    expect(healthRes.headers['referrer-policy']).toBe('no-referrer');
+    expect(healthRes.headers['cache-control']).toBe('no-store');
+    expect(healthRes.headers['x-powered-by']).toBeUndefined();
+
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'hdr-sec-1' });
+    const headers = makeGenericHeaders(body, SECRET);
+    const ingestRes = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);
+    expect(ingestRes.status).toBe(200);
+    expect(ingestRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(ingestRes.headers['x-frame-options']).toBe('DENY');
+    expect(ingestRes.headers['referrer-policy']).toBe('no-referrer');
+    expect(ingestRes.headers['x-powered-by']).toBeUndefined();
+  });
+});

@@ -24,10 +24,53 @@ const SECRET_ENV_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const VALID_ADAPTERS = new Set(['github', 'generic-hmac']);
 
 function parseObjectId(id) {
-  if (!id || !ObjectId.isValid(id)) {
+  if (!id || typeof id !== 'string' || !ObjectId.isValid(id)) {
     throw new AppError('INVALID_ID', 'Invalid resource identifier', 400);
   }
   return new ObjectId(id);
+}
+
+export function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function assertPlainQueryParams(query) {
+  for (const [key, val] of Object.entries(query || {})) {
+    if (key.includes('[') || key.includes(']') || key.startsWith('$') || typeof val !== 'string') {
+      throw new AppError('INVALID_QUERY', `Invalid query parameter '${key}'`, 400);
+    }
+  }
+}
+
+function getQueryString(query, key) {
+  const val = query?.[key];
+  if (val === undefined) return undefined;
+  if (typeof val !== 'string') {
+    throw new AppError('INVALID_QUERY', `Query parameter '${key}' must be a string`, 400);
+  }
+  return val;
+}
+
+function parsePagination(query, defaultLimit = 50) {
+  const pageRaw = getQueryString(query, 'page');
+  const limitRaw = getQueryString(query, 'limit');
+  const parsedPage = pageRaw !== undefined ? parseInt(pageRaw, 10) : 1;
+  const parsedLimit = limitRaw !== undefined ? parseInt(limitRaw, 10) : defaultLimit;
+  const page = Number.isFinite(parsedPage) ? Math.max(parsedPage, 1) : 1;
+  const clampedDefault = Math.min(Math.max(defaultLimit, 1), 100);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(Math.max(parsedLimit, 1), 100)
+    : clampedDefault;
+  return { page, limit, skip: (page - 1) * limit };
+}
+
+function buildSearchRegex(term) {
+  const trimmed = term.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 200) {
+    throw new AppError('INVALID_QUERY', 'Search query exceeds maximum length of 200 characters', 400);
+  }
+  return { $regex: escapeRegex(trimmed), $options: 'i' };
 }
 
 export function createAdminRouter({ db, queue, config = {}, sseClientCount = () => 0, watcher = null }) {
@@ -35,6 +78,14 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   const auth = createAdminAuthMiddleware(config);
 
   router.use(auth);
+  router.use((req, _res, next) => {
+    try {
+      assertPlainQueryParams(req.query);
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // ── Quarantine Groups (D30) ────────────────────────────────────────────────
   router.get('/quarantine', async (req, res, next) => {
@@ -79,22 +130,37 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   // ── Proposals (D30) ───────────────────────────────────────────────────────
   router.get('/proposals', async (req, res, next) => {
     try {
-      const page = Math.max(parseInt(req.query.page || '1', 10), 1);
-      const limit = Math.min(Math.max(parseInt(req.query.limit || '50', 10), 1), 100);
+      const { page, limit, skip } = parsePagination(req.query, 50);
+
+      const status = getQueryString(req.query, 'status');
+      const sourceId = getQueryString(req.query, 'sourceId');
+      const sourceSlug = getQueryString(req.query, 'sourceSlug');
+      const eventType = getQueryString(req.query, 'eventType');
+      const search = getQueryString(req.query, 'search') ?? getQueryString(req.query, 'q');
 
       const filter = {};
-      if (req.query.status) {
-        filter.status = req.query.status;
+      if (status) {
+        filter.status = status;
       }
-      if (req.query.sourceId) {
-        const sId = ObjectId.isValid(req.query.sourceId) ? new ObjectId(req.query.sourceId) : req.query.sourceId;
-        filter.sourceId = { $in: [sId, req.query.sourceId] };
+      if (sourceId) {
+        const sId = ObjectId.isValid(sourceId) ? new ObjectId(sourceId) : sourceId;
+        filter.sourceId = { $in: [sId, sourceId] };
+      } else if (sourceSlug) {
+        const matchedSource = await db.collection('sources').findOne(
+          { slug: sourceSlug },
+          { projection: { _id: 1 } }
+        );
+        filter.sourceId = matchedSource ? matchedSource._id : { $in: [] };
       }
-      if (req.query.eventType) {
-        filter.eventType = req.query.eventType;
+      if (eventType) {
+        filter.eventType = eventType;
       }
-
-      const skip = (page - 1) * limit;
+      if (search !== undefined) {
+        const pattern = buildSearchRegex(search);
+        if (pattern) {
+          filter.$or = [{ eventType: pattern }, { driftFingerprint: pattern }];
+        }
+      }
       const total = await db.collection('proposals').countDocuments(filter);
       const items = await db
         .collection('proposals')
@@ -443,6 +509,11 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         );
       }
 
+      const note = req.body?.note;
+      if (note != null && typeof note !== 'string') {
+        throw new AppError('INVALID_PAYLOAD', 'note must be a string', 400);
+      }
+
       const now = new Date();
       await db.collection('proposals').updateOne(
         { _id },
@@ -451,7 +522,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
             status: 'rejected',
             rejectedBy: 'admin',
             rejectedAt: now,
-            rejectionNote: req.body?.note || null,
+            rejectionNote: note || null,
             updatedAt: now,
           },
         }
@@ -463,7 +534,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         entityType: 'proposal',
         entityId: _id,
         detail: {
-          note: req.body?.note || null,
+          note: note || null,
         },
         timestamp: now,
       });
@@ -476,9 +547,13 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
 
   router.post('/proposals/reanalyze', async (req, res, next) => {
     try {
-      const { sourceId, eventType, driftFingerprint } = req.body;
-      if (!sourceId || !eventType || !driftFingerprint) {
-        throw new AppError('INVALID_PAYLOAD', 'sourceId, eventType, and driftFingerprint are required', 400);
+      const { sourceId, eventType, driftFingerprint } = req.body || {};
+      if (
+        typeof sourceId !== 'string' || !sourceId ||
+        typeof eventType !== 'string' || !eventType ||
+        typeof driftFingerprint !== 'string' || !driftFingerprint
+      ) {
+        throw new AppError('INVALID_PAYLOAD', 'sourceId, eventType, and driftFingerprint must be non-empty strings', 400);
       }
 
       const sId = ObjectId.isValid(sourceId) ? new ObjectId(sourceId) : sourceId;
@@ -525,9 +600,20 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   // ── Sources ──────────────────────────────────────────────────────────────
   router.get('/sources', async (req, res, next) => {
     try {
+      const filter = {};
+      const slug = getQueryString(req.query, 'slug') ?? getQueryString(req.query, 'sourceSlug');
+      const search = getQueryString(req.query, 'search') ?? getQueryString(req.query, 'q');
+      if (slug) filter.slug = slug;
+      if (search !== undefined) {
+        const pattern = buildSearchRegex(search);
+        if (pattern) {
+          filter.$or = [{ slug: pattern }, { name: pattern }];
+        }
+      }
+
       const sources = await db
         .collection('sources')
-        .find({})
+        .find(filter)
         .project({ secretEnvVar: 0 })
         .toArray();
       res.json(sources);
@@ -555,15 +641,26 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   // ── Events ───────────────────────────────────────────────────────────────
   router.get('/events', async (req, res, next) => {
     try {
-      const page = Math.max(parseInt(req.query.page || '1', 10), 1);
-      const limit = Math.min(Math.max(parseInt(req.query.limit || '50', 10), 1), 100);
+      const { page, limit, skip } = parsePagination(req.query, 50);
+
+      const status = getQueryString(req.query, 'status');
+      const sourceId = getQueryString(req.query, 'sourceId');
+      const sourceSlug = getQueryString(req.query, 'sourceSlug');
+      const eventType = getQueryString(req.query, 'eventType');
+      const search = getQueryString(req.query, 'search') ?? getQueryString(req.query, 'q');
 
       const filter = {};
-      if (req.query.status) filter.status = req.query.status;
-      if (req.query.sourceId) filter.sourceId = parseObjectId(req.query.sourceId);
-      if (req.query.eventType) filter.eventType = req.query.eventType;
+      if (status) filter.status = status;
+      if (sourceId) filter.sourceId = parseObjectId(sourceId);
+      if (sourceSlug) filter.sourceSlug = sourceSlug;
+      if (eventType) filter.eventType = eventType;
+      if (search !== undefined) {
+        const pattern = buildSearchRegex(search);
+        if (pattern) {
+          filter.$or = [{ eventId: pattern }, { eventType: pattern }, { sourceSlug: pattern }];
+        }
+      }
 
-      const skip = (page - 1) * limit;
       const total = await db.collection('events').countDocuments(filter);
       const items = await db
         .collection('events')
@@ -601,9 +698,12 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   // ── Schemas ──────────────────────────────────────────────────────────────
   router.get('/schemas', async (req, res, next) => {
     try {
+      const sourceId = getQueryString(req.query, 'sourceId');
+      const eventType = getQueryString(req.query, 'eventType');
+
       const filter = {};
-      if (req.query.sourceId) filter.sourceId = parseObjectId(req.query.sourceId);
-      if (req.query.eventType) filter.eventType = req.query.eventType;
+      if (sourceId) filter.sourceId = parseObjectId(sourceId);
+      if (eventType) filter.eventType = eventType;
 
       const schemas = await db
         .collection('schemas')
@@ -699,12 +799,16 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   // ── Audit Log (D30) ───────────────────────────────────────────────────────
   router.get('/audit', async (req, res, next) => {
     try {
-      const filter = {};
-      if (req.query.entityType) filter.entityType = req.query.entityType;
-      if (req.query.action) filter.action = req.query.action;
-      if (req.query.actor) filter.actor = req.query.actor;
+      const entityType = getQueryString(req.query, 'entityType');
+      const action = getQueryString(req.query, 'action');
+      const actor = getQueryString(req.query, 'actor');
 
-      const limit = Math.min(Math.max(parseInt(req.query.limit || '100', 10), 1), 500);
+      const filter = {};
+      if (entityType) filter.entityType = entityType;
+      if (action) filter.action = action;
+      if (actor) filter.actor = actor;
+
+      const { limit } = parsePagination(req.query, 100);
 
       const items = await db
         .collection('audit_log')
@@ -820,17 +924,17 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       const { slug, name, adapter, secretEnvVar, downstreamUrl } = req.body || {};
 
       // Validate slug
-      if (!slug || !SLUG_RE.test(slug)) {
+      if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
         throw new AppError('INVALID_PAYLOAD',
           'slug must match /^[a-z0-9][a-z0-9-]{1,40}$/', 400);
       }
       // Validate adapter
-      if (!adapter || !VALID_ADAPTERS.has(adapter)) {
+      if (typeof adapter !== 'string' || !VALID_ADAPTERS.has(adapter)) {
         throw new AppError('INVALID_PAYLOAD',
           `adapter must be one of: ${[...VALID_ADAPTERS].join(', ')}`, 400);
       }
       // Validate secretEnvVar
-      if (!secretEnvVar || !SECRET_ENV_RE.test(secretEnvVar)) {
+      if (typeof secretEnvVar !== 'string' || !SECRET_ENV_RE.test(secretEnvVar)) {
         throw new AppError('INVALID_PAYLOAD',
           'secretEnvVar must match /^[A-Z][A-Z0-9_]{2,63}$/', 400);
       }
@@ -966,8 +1070,8 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
     try {
       const { sourceId, eventType, schema } = req.body || {};
 
-      if (!sourceId || !eventType) {
-        throw new AppError('INVALID_PAYLOAD', 'sourceId and eventType are required', 400);
+      if (typeof sourceId !== 'string' || !sourceId || typeof eventType !== 'string' || !eventType) {
+        throw new AppError('INVALID_PAYLOAD', 'sourceId and eventType must be non-empty strings', 400);
       }
 
       if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
@@ -1065,8 +1169,12 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       } = req.body || {};
 
       // Validate slug against allow-list
-      if (!allowedSlugs.has(sourceSlug)) {
-        throw new AppError('FORBIDDEN', `sourceSlug "${sourceSlug}" is not in SIMULATOR_SOURCES allow-list`, 403);
+      if (typeof sourceSlug !== 'string' || !allowedSlugs.has(sourceSlug)) {
+        throw new AppError('FORBIDDEN', `sourceSlug "${String(sourceSlug)}" is not in SIMULATOR_SOURCES allow-list`, 403);
+      }
+
+      if (typeof drift !== 'string') {
+        throw new AppError('INVALID_PAYLOAD', 'drift must be a string', 400);
       }
 
       // Validate count

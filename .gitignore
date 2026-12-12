@@ -4,6 +4,7 @@ node_modules/
 !.env.example
 data/
 *.log
+output.txt
 coverage/
 dist/
 scratch/

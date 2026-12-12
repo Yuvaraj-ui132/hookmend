@@ -245,4 +245,112 @@ describe('Admin REST API', () => {
       expect(audit.action).toBe('event.requeued');
     });
   });
+
+  describe('Security guards: NoSQL injection, ReDoS, and pagination limits', () => {
+    it('rejects MongoDB operator injection in query params (?status[$ne]=delivered) with 400 INVALID_QUERY', async () => {
+      await db.collection('events').insertOne({
+        eventId: 'evt_sec_1',
+        eventType: 'payment.created',
+        status: 'quarantined',
+        receivedAt: new Date(),
+      });
+
+      const resEvents = await request
+        .get('/api/events?status[$ne]=delivered')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(resEvents.status).toBe(400);
+      expect(resEvents.body.error).toBe('INVALID_QUERY');
+
+      const resProposals = await request
+        .get('/api/proposals?status[$ne]=rejected')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(resProposals.status).toBe(400);
+      expect(resProposals.body.error).toBe('INVALID_QUERY');
+
+      const resArray = await request
+        .get('/api/events?status=received&status=delivered')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(resArray.status).toBe(400);
+      expect(resArray.body.error).toBe('INVALID_QUERY');
+    });
+
+    it('escapes regex metacharacters in search queries to prevent ReDoS and wildcard matching', async () => {
+      await db.collection('events').insertMany([
+        {
+          eventId: 'evt_pay_normal',
+          sourceSlug: 'sim-payments',
+          eventType: 'payment.created',
+          status: 'delivered',
+          receivedAt: new Date(),
+        },
+        {
+          eventId: 'evt_pay_literal',
+          sourceSlug: 'sim-payments',
+          eventType: 'pay.*literal',
+          status: 'delivered',
+          receivedAt: new Date(),
+        },
+      ]);
+
+      // Escaped literal search for 'pay.*' should match only 'pay.*literal', not 'payment.created'
+      const wildcardRes = await request
+        .get(`/api/events?search=${encodeURIComponent('pay.*')}`)
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(wildcardRes.status).toBe(200);
+      expect(wildcardRes.body.items).toHaveLength(1);
+      expect(wildcardRes.body.items[0].eventId).toBe('evt_pay_literal');
+
+      // Pathological nested quantifier input must not throw 500 or hang
+      const redosRes = await request
+        .get(`/api/events?search=${encodeURIComponent('((((a+)+)+)+)!')}`)
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(redosRes.status).toBe(200);
+      expect(redosRes.body.items).toHaveLength(0);
+    });
+
+    it('clamps pagination limit strictly between 1 and 100 on /api/events and /api/audit', async () => {
+      const highRes = await request
+        .get('/api/events?limit=999')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(highRes.status).toBe(200);
+      expect(highRes.body.limit).toBe(100);
+
+      const lowRes = await request
+        .get('/api/events?limit=-5')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(lowRes.status).toBe(200);
+      expect(lowRes.body.limit).toBe(1);
+
+      const auditDocs = Array.from({ length: 105 }, (_, i) => ({
+        actor: 'human:admin',
+        action: `test.clamp.${i}`,
+        entityType: 'event',
+        entityId: new ObjectId(),
+        timestamp: new Date(Date.now() + i * 10),
+      }));
+      await db.collection('audit_log').insertMany(auditDocs);
+
+      const auditRes = await request
+        .get('/api/audit?limit=500')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+      expect(auditRes.status).toBe(200);
+      expect(auditRes.body.length).toBe(100);
+    });
+
+    it('rejects non-string NoSQL operator objects in POST /api/proposals/reanalyze and POST /api/schemas bodies', async () => {
+      const reanalyzeRes = await request
+        .post('/api/proposals/reanalyze')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
+        .send({ sourceId: 'src-1', eventType: { $ne: null }, driftFingerprint: 'fp-1' });
+      expect(reanalyzeRes.status).toBe(400);
+      expect(reanalyzeRes.body.error).toBe('INVALID_PAYLOAD');
+
+      const schemaRes = await request
+        .post('/api/schemas')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
+        .send({ sourceId: 'src-1', eventType: { $gt: '' }, schema: { type: 'object' } });
+      expect(schemaRes.status).toBe(400);
+      expect(schemaRes.body.error).toBe('INVALID_PAYLOAD');
+    });
+  });
 });

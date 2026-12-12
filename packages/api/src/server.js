@@ -23,11 +23,14 @@ import { createSseRouter } from './routes/sse.js';
 export function createApp({ db, queue, config, watcher = null }) {
   const app = express();
 
+  app.disable('x-powered-by');
+
   // Trust proxy for correct IP in rate-limit keying
   app.set('trust proxy', 1);
 
-  // Request ID on all routes
+  // Request ID & secure headers globally across /health, /ingest, and /api/*
   app.use(requestIdMiddleware);
+  app.use(secureHeaders);
 
   // Create SSE router (before admin so we can pass sseClientCount)
   const { router: sseRouter, getClientCount } = createSseRouter({ watcher, config });
@@ -35,9 +38,6 @@ export function createApp({ db, queue, config, watcher = null }) {
   // CORS — ONLY for /api routes (not /ingest) (D40)
   const corsMiddleware = createCorsMiddleware(config);
   app.use('/api', corsMiddleware);
-
-  // Secure headers — D54(d): applied to all /api responses
-  app.use('/api', secureHeaders);
 
   // Admin & SSE route rate limit (per IP, configurable via ADMIN_RATE_LIMIT_MAX)
   const adminLimiter = createRateLimiter({

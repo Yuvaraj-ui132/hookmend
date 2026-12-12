@@ -175,6 +175,16 @@ describe('D54(d): Secure headers middleware', () => {
       .get('/api/admin/status')
       .set('Authorization', `Bearer ${ctx.config.ADMIN_API_TOKEN}`);
     expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['x-powered-by']).toBeUndefined();
+  });
+
+  it('sets security headers and omits X-Powered-By globally on /health', async () => {
+    const res = await supertest(ctx.app).get('/health');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['x-frame-options']).toBe('DENY');
+    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['x-powered-by']).toBeUndefined();
   });
 });
 
@@ -478,5 +488,55 @@ describe('Admin /api Rate Limiting', () => {
     expect(limitedRes.status).toBe(429);
     expect(limitedRes.body.error).toBe('RATE_LIMITED');
     expect(limitedRes.headers['x-content-type-options']).toBe('nosniff');
+  });
+});
+
+describe('HTTP Server Slowloris Timeouts', () => {
+  it('sets headersTimeout=15000 and requestTimeout=30000 in startApiApp', async () => {
+    vi.resetModules();
+    vi.doMock('@hookmend/common', async () => {
+      const actual = await vi.importActual('@hookmend/common');
+      return {
+        ...actual,
+        createSseWatcher: () => ({
+          start: vi.fn().mockResolvedValue(undefined),
+          stop: vi.fn().mockResolvedValue(undefined),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          getStatus: () => 'unavailable',
+        }),
+      };
+    });
+
+    const prevUri = process.env.MONGODB_URI;
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_timeout_test';
+    const fakeDb = { collection: () => ({}), command: vi.fn().mockResolvedValue({ ok: 1 }) };
+    const fakeQueue = {
+      enqueue: vi.fn(),
+      ping: vi.fn().mockResolvedValue(true),
+      close: vi.fn().mockResolvedValue(undefined),
+      getQueue: vi.fn().mockReturnValue({ getJobCounts: vi.fn().mockResolvedValue({}) }),
+    };
+
+    try {
+      const { startApiApp } = await import('../../src/main.js');
+      const instance = await startApiApp({
+        db: fakeDb,
+        queue: fakeQueue,
+        config: { PORT: 0, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
+      });
+      try {
+        expect(instance.server.headersTimeout).toBe(15000);
+        expect(instance.server.requestTimeout).toBe(30000);
+      } finally {
+        await instance.stop();
+      }
+    } finally {
+      vi.doUnmock('@hookmend/common');
+      vi.restoreAllMocks();
+      vi.resetModules();
+      if (prevUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevUri;
+    }
   });
 });

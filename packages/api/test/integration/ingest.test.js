@@ -15,8 +15,8 @@ const SIM_SOURCE_SLUG = 'test-sim';
 const GH_SOURCE_SLUG = 'test-github';
 let simSourceId, ghSourceId;
 
-function signGenericHmac(secret, timestamp, rawBodyStr) {
-  return 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBodyStr}`).digest('hex');
+function signGenericHmac(secret, timestamp, deliveryId, rawBodyStr) {
+  return 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${deliveryId}.${rawBodyStr}`).digest('hex');
 }
 
 function signGithub(secret, rawBody) {
@@ -25,11 +25,12 @@ function signGithub(secret, rawBody) {
 
 function makeGenericHeaders(body, secret, opts = {}) {
   const ts = opts.timestamp ?? String(Date.now());
+  const deliveryId = opts.deliveryId ?? crypto.randomUUID();
   return {
     'content-type': 'application/json',
-    'x-gateway-signature': signGenericHmac(secret, ts, body),
+    'x-gateway-signature': signGenericHmac(secret, ts, deliveryId, body),
     'x-gateway-timestamp': ts,
-    'x-gateway-delivery-id': opts.deliveryId ?? crypto.randomUUID(),
+    'x-gateway-delivery-id': deliveryId,
   };
 }
 
@@ -248,6 +249,50 @@ describe('Bad signature', () => {
     const count = await db.collection('events').countDocuments({ eventId: deliveryId });
     expect(count).toBe(0);
   });
+
+  it('returns 401 SIGNATURE_INVALID when valid signature is replayed with modified x-gateway-delivery-id', async () => {
+    const originalDeliveryId = `orig-replay-${Date.now()}`;
+    const substitutedDeliveryId = `sub-replay-${Date.now()}`;
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'replay-sub-001' });
+    const headers = makeGenericHeaders(body, SECRET, { deliveryId: originalDeliveryId });
+
+    // Attacker swaps deliveryId while keeping valid captured signature & timestamp
+    const tamperedHeaders = {
+      ...headers,
+      'x-gateway-delivery-id': substitutedDeliveryId,
+    };
+
+    const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(tamperedHeaders).send(body);
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('SIGNATURE_INVALID');
+
+    const count = await db.collection('events').countDocuments({ eventId: substitutedDeliveryId });
+    expect(count).toBe(0);
+  });
+
+  it('returns 409 REPLAY_DETECTED when identical payload hash is re-sent under a different deliveryId within ±300s window', async () => {
+    const firstId = `hash-replay-1-${Date.now()}`;
+    const secondId = `hash-replay-2-${Date.now()}`;
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'hash-replay-001', amount: 500 });
+
+    const res1 = await request
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set(makeGenericHeaders(body, SECRET, { deliveryId: firstId }))
+      .send(body);
+    expect(res1.status).toBe(200);
+    expect(res1.body.deduplicated).toBe(false);
+
+    // Even with a freshly signed different deliveryId inside the ±300s window, secondary body-hash check blocks replay
+    const res2 = await request
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set(makeGenericHeaders(body, SECRET, { deliveryId: secondId }))
+      .send(body);
+    expect(res2.status).toBe(409);
+    expect(res2.body.error).toBe('REPLAY_DETECTED');
+
+    const countSecond = await db.collection('events').countDocuments({ eventId: secondId });
+    expect(countSecond).toBe(0);
+  });
 });
 
 // ─── Stale timestamps ─────────────────────────────────────────────────────────
@@ -256,11 +301,12 @@ describe('Timestamp validation', () => {
   it('returns 401 TIMESTAMP_STALE for too-old timestamp', async () => {
     const body = JSON.stringify({ event: 'payment.created' });
     const ts = String(Date.now() - 400_000);
+    const deliveryId = crypto.randomUUID();
     const headers = {
       'content-type': 'application/json',
-      'x-gateway-signature': signGenericHmac(SECRET, ts, body),
+      'x-gateway-signature': signGenericHmac(SECRET, ts, deliveryId, body),
       'x-gateway-timestamp': ts,
-      'x-gateway-delivery-id': crypto.randomUUID(),
+      'x-gateway-delivery-id': deliveryId,
     };
 
     const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);
@@ -271,11 +317,12 @@ describe('Timestamp validation', () => {
   it('returns 401 TIMESTAMP_STALE for far-future timestamp', async () => {
     const body = JSON.stringify({ event: 'payment.created' });
     const ts = String(Date.now() + 400_000);
+    const deliveryId = crypto.randomUUID();
     const headers = {
       'content-type': 'application/json',
-      'x-gateway-signature': signGenericHmac(SECRET, ts, body),
+      'x-gateway-signature': signGenericHmac(SECRET, ts, deliveryId, body),
       'x-gateway-timestamp': ts,
-      'x-gateway-delivery-id': crypto.randomUUID(),
+      'x-gateway-delivery-id': deliveryId,
     };
 
     const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);
@@ -286,10 +333,11 @@ describe('Timestamp validation', () => {
   it('returns 400 INVALID_TIMESTAMP for missing timestamp', async () => {
     const body = JSON.stringify({ event: 'payment.created' });
     const ts = String(Date.now());
+    const deliveryId = crypto.randomUUID();
     const headers = {
       'content-type': 'application/json',
-      'x-gateway-signature': signGenericHmac(SECRET, ts, body),
-      'x-gateway-delivery-id': crypto.randomUUID(),
+      'x-gateway-signature': signGenericHmac(SECRET, ts, deliveryId, body),
+      'x-gateway-delivery-id': deliveryId,
     };
 
     const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);
@@ -307,7 +355,7 @@ describe('Invalid JSON', () => {
     const ts = String(Date.now());
     const headers = {
       'content-type': 'application/json',
-      'x-gateway-signature': signGenericHmac(SECRET, ts, rawStr),
+      'x-gateway-signature': signGenericHmac(SECRET, ts, deliveryId, rawStr),
       'x-gateway-timestamp': ts,
       'x-gateway-delivery-id': deliveryId,
     };
@@ -404,7 +452,7 @@ describe('Header sanitization', () => {
 
 describe('X-Request-Id header', () => {
   it('echoes valid X-Request-Id from client', async () => {
-    const body = JSON.stringify({ event: 'payment.created' });
+    const body = JSON.stringify({ event: 'payment.created', reqTest: 'echo' });
     const headers = makeGenericHeaders(body, SECRET);
     const myReqId = 'client-req-12345678';
 
@@ -418,7 +466,7 @@ describe('X-Request-Id header', () => {
   });
 
   it('generates X-Request-Id if not provided', async () => {
-    const body = JSON.stringify({ event: 'payment.created' });
+    const body = JSON.stringify({ event: 'payment.created', reqTest: 'gen' });
     const headers = makeGenericHeaders(body, SECRET);
 
     const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);

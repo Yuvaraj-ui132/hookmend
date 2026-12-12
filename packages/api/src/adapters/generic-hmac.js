@@ -1,7 +1,7 @@
 /**
  * adapters/generic-hmac.js — Generic HMAC webhook adapter.
  *
- * Signs `${timestamp}.${rawBody}` for replay resistance.
+ * Signs `${timestamp}.${deliveryId}.${rawBody}` for replay and delivery-ID-binding resistance.
  * Enforces timestamp tolerance window (past AND future).
  *
  * @param {Buffer} rawBody
@@ -51,8 +51,8 @@ export async function verify(rawBody, headers, secret) {
     return fail('EVENT_ID_MISSING');
   }
 
-  // Compute expected HMAC over "${timestamp}.${rawBody}"
-  const signingInput = `${tsHeader}.${rawBody.toString()}`;
+  // Compute expected HMAC over "${timestamp}.${deliveryId}.${rawBody}"
+  const signingInput = `${tsHeader}.${deliveryId}.${rawBody.toString()}`;
   const expected = createHmac('sha256', secret).update(signingInput).digest();
   const received = Buffer.from(sigHeader.slice(7), 'hex'); // strip "sha256="
 

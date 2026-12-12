@@ -251,7 +251,7 @@ async function runStage(targetRps, durationSec) {
     const bodyStr = JSON.stringify(payload);
     const deliveryId = randomBytes(16).toString('hex');
     const ts = String(Date.now());
-    const sig = signGenericHmac(sourceSecret, ts, bodyStr);
+    const sig = signGenericHmac(sourceSecret, ts, bodyStr, deliveryId);
 
     const start = Date.now();
     try {

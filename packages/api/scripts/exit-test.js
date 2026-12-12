@@ -117,7 +117,7 @@ async function main() {
   for (const ev of events) {
     const rawBody = JSON.stringify(ev.body);
     const ts = String(Date.now());
-    const sig = signGenericHmac(secret, ts, rawBody);
+    const sig = signGenericHmac(secret, ts, rawBody, ev.deliveryId);
 
     const res = await fetch(`${base}/ingest/${SLUG}`, {
       method: 'POST',
@@ -138,7 +138,7 @@ async function main() {
     const ev = events[i];
     const rawBody = JSON.stringify(ev.body);
     const ts = String(Date.now());
-    const sig = signGenericHmac(secret, ts, rawBody);
+    const sig = signGenericHmac(secret, ts, rawBody, ev.deliveryId);
 
     const res = await fetch(`${base}/ingest/${SLUG}`, {
       method: 'POST',

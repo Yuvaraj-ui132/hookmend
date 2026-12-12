@@ -562,4 +562,72 @@ describe('processEvent', () => {
     expect(updated.lastError.code).toBe('DOWNSTREAM_REDIRECT');
     expect(updated.expireAt).toBeInstanceOf(Date);
   });
+
+  it('prevents double downstream delivery under concurrent workers via atomic findOneAndUpdate claim', async () => {
+    const eventId = 'evt_concurrent_claim';
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_conc_claim',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-conc' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const fakeFetch = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { status: 200 };
+    });
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger1 = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const fakeLogger2 = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const job1 = {
+      id: `${eventId}_v0_w1`,
+      data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+      opts: { attempts: 3 },
+      attemptsMade: 0,
+    };
+    const job2 = {
+      id: `${eventId}_v0_w2`,
+      data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+      opts: { attempts: 3 },
+      attemptsMade: 0,
+    };
+
+    await Promise.all([
+      processEvent({
+        job: job1,
+        db,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger1,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      }),
+      processEvent({
+        job: job2,
+        db,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger2,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      }),
+    ]);
+
+    expect(fakeFetch).toHaveBeenCalledTimes(1);
+    const updated = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(updated.status).toBe('delivered');
+    expect(updated.claimId).toBeTruthy();
+    expect(updated.claimedAt).toBeInstanceOf(Date);
+    expect(fakeLogger1.warn.mock.calls.length + fakeLogger2.warn.mock.calls.length).toBe(1);
+  });
 });

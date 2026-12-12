@@ -423,4 +423,76 @@ describe('deliverEvent', () => {
       expect(fetchOpts.headers['x-hookmend-signature']).toBe(`sha256=${expectedDigest}`);
     });
   });
+
+  describe('Commit 1 security exploit & atomic claim guards', () => {
+    const event = { _id: 'evt_obj_1', eventId: 'evt_sec_1', eventType: 'payment.created', payload: { test: true } };
+
+    it('blocks IPv4-mapped IPv6 IMDS URL http://[::ffff:169.254.169.254]/latest/meta-data/ and CGNAT http://100.64.0.1/', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      await expect(
+        deliverEvent({
+          event,
+          source: { downstreamUrl: 'http://[::ffff:169.254.169.254]/latest/meta-data/' },
+          fetch: fakeFetch,
+          config: { NODE_ENV: 'production', ALLOW_PRIVATE_DOWNSTREAM: true },
+        })
+      ).rejects.toMatchObject({ code: 'DOWNSTREAM_BLOCKED', retryable: false });
+
+      await expect(
+        deliverEvent({
+          event,
+          source: { downstreamUrl: 'http://100.64.0.1/' },
+          fetch: fakeFetch,
+          config: { NODE_ENV: 'development', ALLOW_PRIVATE_DOWNSTREAM: true },
+        })
+      ).rejects.toMatchObject({ code: 'DOWNSTREAM_BLOCKED', retryable: false });
+
+      expect(fakeFetch).not.toHaveBeenCalled();
+    });
+
+    it('blocks DNS lookup pinning responses resolving to hex-mapped IMDS ::ffff:a9fe:a9fe or CGNAT 100.64.0.1', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      for (const blockedIp of ['::ffff:169.254.169.254', '::ffff:a9fe:a9fe', '100.64.0.1']) {
+        const fakeLookup = (_hostname, _opts, cb) => {
+          cb(null, [{ address: blockedIp, family: blockedIp.includes(':') ? 6 : 4 }]);
+        };
+
+        await expect(
+          deliverEvent({
+            event,
+            source: { downstreamUrl: 'http://evil-rebind.example.com/hook' },
+            fetch: fakeFetch,
+            lookup: fakeLookup,
+            config: { NODE_ENV: 'production' },
+          })
+        ).rejects.toMatchObject({ code: 'DOWNSTREAM_BLOCKED', retryable: false });
+      }
+
+      expect(fakeFetch).not.toHaveBeenCalled();
+    });
+
+    it('aborts downstream fetch when atomic db claim returns null in deliverEvent', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+      const fakeLogger = { warn: vi.fn() };
+      const fakeDb = {
+        collection: () => ({
+          findOneAndUpdate: vi.fn().mockResolvedValue(null),
+        }),
+      };
+
+      const res = await deliverEvent({
+        event,
+        source: { downstreamUrl: 'http://downstream.test/webhook' },
+        fetch: fakeFetch,
+        db: fakeDb,
+        logger: fakeLogger,
+      });
+
+      expect(res).toEqual({ status: 0, aborted: true });
+      expect(fakeFetch).not.toHaveBeenCalled();
+      expect(fakeLogger.warn).toHaveBeenCalled();
+    });
+  });
 });

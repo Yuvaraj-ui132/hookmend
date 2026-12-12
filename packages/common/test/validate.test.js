@@ -57,4 +57,46 @@ describe('validatePayload', () => {
     expect(result.valid).toBe(false);
     expect(result.errors.length).toBeLessThanOrEqual(20);
   });
+
+  it('compiles and validates v1 and v2 schemas sharing the exact same $id without Ajv collision', () => {
+    const sharedId = 'https://hookmend.dev/schemas/payment-created.json';
+    const v1Doc = {
+      _id: 'schema_shared_id_v1',
+      version: 1,
+      schema: {
+        $id: sharedId,
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        required: ['event', 'amount'],
+        properties: {
+          event: { type: 'string' },
+          amount: { type: 'number' },
+        },
+        additionalProperties: false,
+      },
+    };
+    const v2Doc = {
+      _id: 'schema_shared_id_v2',
+      version: 2,
+      schema: {
+        $id: sharedId,
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        required: ['event', 'amount', 'currency'],
+        properties: {
+          event: { type: 'string' },
+          amount: { type: 'number' },
+          currency: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+    };
+
+    expect(validatePayload(v1Doc, { event: 'payment.created', amount: 100 }).valid).toBe(true);
+    expect(validatePayload(v2Doc, { event: 'payment.created', amount: 100, currency: 'INR' }).valid).toBe(true);
+    expect(validatePayload(v2Doc, { event: 'payment.created', amount: 100 }).valid).toBe(false);
+    // Caller schema objects keep original $id untouched
+    expect(v1Doc.schema.$id).toBe(sharedId);
+    expect(v2Doc.schema.$id).toBe(sharedId);
+  });
 });

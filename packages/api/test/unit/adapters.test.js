@@ -9,8 +9,8 @@ function sign(secret, data) {
   return 'sha256=' + crypto.createHmac('sha256', secret).update(data).digest('hex');
 }
 
-function signGenericHmac(secret, timestamp, rawBodyStr) {
-  return 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBodyStr}`).digest('hex');
+function signGenericHmac(secret, timestamp, deliveryId, rawBodyStr) {
+  return 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${deliveryId}.${rawBodyStr}`).digest('hex');
 }
 
 // ─── GitHub Adapter ───────────────────────────────────────────────────────────
@@ -86,10 +86,11 @@ describe('generic-hmac adapter', () => {
   }
 
   function validHeaders(ts, overrides = {}) {
+    const id = overrides['x-gateway-delivery-id'] ?? deliveryId;
     return {
-      'x-gateway-signature': signGenericHmac(SECRET, ts, body.toString()),
+      'x-gateway-signature': signGenericHmac(SECRET, ts, id, body.toString()),
       'x-gateway-timestamp': ts,
-      'x-gateway-delivery-id': deliveryId,
+      'x-gateway-delivery-id': id,
       'content-type': 'application/json',
       ...overrides,
     };
@@ -184,6 +185,23 @@ describe('generic-hmac adapter', () => {
     const badSig = 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');
     const h = validHeaders(ts, { 'x-gateway-signature': badSig });
     const result = await verifyGenericHmac(body, h, SECRET);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('SIGNATURE_INVALID');
+  });
+
+  it('returns SIGNATURE_INVALID when valid signature is replayed with a substituted deliveryId', async () => {
+    const ts = makeTimestamp();
+    const originalSig = signGenericHmac(SECRET, ts, deliveryId, body.toString());
+    const result = await verifyGenericHmac(
+      body,
+      {
+        'x-gateway-signature': originalSig,
+        'x-gateway-timestamp': ts,
+        'x-gateway-delivery-id': 'attacker-substituted-delivery-id',
+        'content-type': 'application/json',
+      },
+      SECRET
+    );
     expect(result.ok).toBe(false);
     expect(result.error).toBe('SIGNATURE_INVALID');
   });

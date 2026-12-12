@@ -32,7 +32,7 @@ function parseArgs(argv) {
 async function sendEvent(url, slug, body, deliveryId, secret) {
   const ts = String(Date.now());
   const rawBody = JSON.stringify(body);
-  const sig = signGenericHmac(secret, ts, rawBody);
+  const sig = signGenericHmac(secret, ts, rawBody, deliveryId);
 
   const res = await fetch(`${url}/ingest/${slug}`, {
     method: 'POST',

@@ -11,6 +11,7 @@
  * - 2xx = delivered; 5xx, 408, 429, network error = retryable; any other 4xx/3xx/blocked = non-retryable.
  */
 
+import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import dns from 'node:dns';
 import { Agent, fetch as undiciFetch } from 'undici';
@@ -171,6 +172,9 @@ export async function deliverEvent({
   config = {},
   lookup,
   now = Date.now,
+  db = null,
+  claimId = null,
+  logger = null,
 }) {
   const signal = AbortSignal.timeout(timeoutMs);
 
@@ -200,7 +204,7 @@ export async function deliverEvent({
     throw err;
   }
 
-  const host = parsedUrl.hostname.toLowerCase();
+  const host = parsedUrl.hostname.toLowerCase().replace(/\.+$/, '');
   if (host === 'metadata.google.internal') {
     const err = new Error('Delivery to metadata.google.internal is forbidden');
     err.code = 'DOWNSTREAM_BLOCKED';
@@ -241,6 +245,41 @@ export async function deliverEvent({
         resolve(addresses);
       });
     });
+  }
+
+  // Atomic claim guard before outbound fetch when a DB handle is supplied directly
+  if (db && event?._id && !claimId) {
+    const localClaimId = randomUUID();
+    const claimedAt = new Date(now());
+    const claimRes = await db.collection('events').findOneAndUpdate(
+      {
+        _id: event._id,
+        status: {
+          $in: ['received', 'failed', 'retry_scheduled', 'requeue_pending'],
+        },
+      },
+      {
+        $set: {
+          status: 'processing',
+          claimId: localClaimId,
+          claimedAt,
+          statusChangedAt: claimedAt,
+          updatedAt: claimedAt,
+        },
+      },
+      { returnDocument: 'after' }
+    );
+    const claimed =
+      claimRes && Object.prototype.hasOwnProperty.call(claimRes, 'value')
+        ? claimRes.value
+        : claimRes;
+    if (!claimed) {
+      logger?.warn?.(
+        { eventObjectId: event._id, eventId: event.eventId },
+        'Event already claimed or delivered; aborting downstream fetch'
+      );
+      return { status: 0, aborted: true };
+    }
   }
 
   // 2. Dispatch with pinned undici Agent and undici fetch (Node 20+ compatible dispatcher)

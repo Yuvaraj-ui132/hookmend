@@ -44,6 +44,7 @@ const DRIFTED_EVENT = {
 };
 
 function makeDb({ event = DRIFTED_EVENT, source = SOURCE, schema = ACTIVE_SCHEMA, proposals = [] } = {}) {
+  const currentEvent = { ...event };
   const updatedEvents = [];
   const auditEntries = [];
   const insertedProposals = [...proposals];
@@ -54,9 +55,21 @@ function makeDb({ event = DRIFTED_EVENT, source = SOURCE, schema = ACTIVE_SCHEMA
     collection: (name) => {
       if (name === 'events') {
         return {
-          findOne: async () => event,
+          findOne: async () => ({ ...currentEvent }),
+          findOneAndUpdate: async (filter, update) => {
+            updatedEvents.push({ name, filter, update });
+            const allowedStatuses = filter?.status?.$in || [];
+            if (allowedStatuses.length > 0 && !allowedStatuses.includes(currentEvent.status)) {
+              return null;
+            }
+            Object.assign(currentEvent, update.$set);
+            return { ...currentEvent };
+          },
           updateOne: async (filter, update) => {
             updatedEvents.push({ name, filter, update });
+            if (update?.$set) {
+              Object.assign(currentEvent, update.$set);
+            }
             return { modifiedCount: 1 };
           },
         };

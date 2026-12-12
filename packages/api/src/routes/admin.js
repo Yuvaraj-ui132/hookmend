@@ -1216,7 +1216,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       async function sendOne(body, deliveryId) {
         const ts = String(Date.now());
         const rawBody = JSON.stringify(body);
-        const sig = signGenericHmac(secret, ts, rawBody);
+        const sig = signGenericHmac(secret, ts, rawBody, deliveryId);
 
         const r = await fetch(ingestUrl, {
           method: 'POST',

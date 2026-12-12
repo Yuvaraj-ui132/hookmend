@@ -323,7 +323,7 @@ async function main() {
       currency: 'INR',
     });
     const tsE = Date.now();
-    const sigE = signGenericHmac(secretValue, tsE, eventPayloadE);
+    const sigE = signGenericHmac(secretValue, tsE, eventPayloadE, 'del_slow_test_p4');
 
     const startE = Date.now();
     const resE = await fetch(`${apiBase}/ingest/${SLUG}`, {

@@ -107,7 +107,7 @@ async function sendEvent(apiBase, sourceSlug, secret, opts = {}) {
   const payload = opts.payload || buildPaymentEvent();
   const bodyStr = JSON.stringify(payload);
   const ts = String(Date.now());
-  const sig = signGenericHmac(secret, ts, bodyStr);
+  const sig = signGenericHmac(secret, ts, bodyStr, deliveryId);
 
   const start = Date.now();
   const res = await fetch(`${apiBase}/ingest/${sourceSlug}`, {

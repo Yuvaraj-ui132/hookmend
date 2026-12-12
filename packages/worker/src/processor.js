@@ -5,6 +5,7 @@
  * D3, D4, D5, D12, D13, D14, D15 implemented strictly.
  */
 
+import { randomUUID } from 'node:crypto';
 import { ObjectId } from 'mongodb';
 import { UnrecoverableError } from 'bullmq';
 import {
@@ -52,22 +53,44 @@ export async function processEvent({ job, db, deps }) {
   }
 
   const now = nowFn();
+  const claimId = randomUUID();
 
-  // Mark status processing conditionally
-  await db.collection('events').updateOne(
+  // Atomically claim event before schema evaluation & delivery to prevent duplicate workers
+  const claimRes = await db.collection('events').findOneAndUpdate(
     {
       _id: eventObjectId,
       status: {
         $in: [
           EVENT_STATUS.RECEIVED,
           EVENT_STATUS.FAILED,
-          EVENT_STATUS.PROCESSING,
+          'retry_scheduled',
           EVENT_STATUS.REQUEUE_PENDING,
         ],
       },
     },
-    { $set: { status: EVENT_STATUS.PROCESSING, statusChangedAt: now, updatedAt: now } }
+    {
+      $set: {
+        status: EVENT_STATUS.PROCESSING,
+        claimId,
+        claimedAt: now,
+        statusChangedAt: now,
+        updatedAt: now,
+      },
+    },
+    { returnDocument: 'after' }
   );
+  const claimedEvent =
+    claimRes && Object.prototype.hasOwnProperty.call(claimRes, 'value')
+      ? claimRes.value
+      : claimRes;
+
+  if (!claimedEvent) {
+    logger.warn?.(
+      { eventObjectId, eventId: event.eventId },
+      'Event already claimed or processed by another worker; aborting delivery'
+    );
+    return;
+  }
 
   // 2. Fetch source
   const source = await db.collection('sources').findOne({ _id: event.sourceId });
@@ -129,7 +152,7 @@ export async function processEvent({ job, db, deps }) {
       }
 
       await db.collection('events').updateOne(
-        { _id: eventObjectId, status: EVENT_STATUS.PROCESSING },
+        { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
         { $set: quarantineSet }
       );
 
@@ -200,6 +223,8 @@ export async function processEvent({ job, db, deps }) {
       fetch: fetchImpl,
       timeoutMs: config.DOWNSTREAM_TIMEOUT_MS || 10000,
       config,
+      claimId,
+      logger,
     });
     deliveryStatus = res.status;
   } catch (err) {
@@ -218,7 +243,7 @@ export async function processEvent({ job, db, deps }) {
     const expireAt = new Date(deliveredAt.getTime() + ttlDays * 86400000);
 
     await db.collection('events').updateOne(
-      { _id: eventObjectId, status: EVENT_STATUS.PROCESSING },
+      { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
       {
         $set: {
           status: EVENT_STATUS.DELIVERED,
@@ -267,7 +292,7 @@ export async function processEvent({ job, db, deps }) {
     // Retryable failure, attempts remain -> Mark failed, throw for BullMQ backoff retry
     const failedAt = nowFn();
     await db.collection('events').updateOne(
-      { _id: eventObjectId, status: EVENT_STATUS.PROCESSING },
+      { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
       {
         $set: {
           status: EVENT_STATUS.FAILED,
@@ -298,7 +323,7 @@ export async function processEvent({ job, db, deps }) {
   const expireAt = new Date(deadAt.getTime() + ttlDays * 86400000);
 
   await db.collection('events').updateOne(
-    { _id: eventObjectId, status: EVENT_STATUS.PROCESSING },
+    { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
     {
       $set: {
         status: EVENT_STATUS.DEAD,

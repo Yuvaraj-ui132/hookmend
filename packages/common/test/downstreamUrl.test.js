@@ -33,6 +33,22 @@ describe('validateDownstreamUrl', () => {
     expect(validateDownstreamUrl('http://metadata.google.internal/computeMetadata/v1/', {})).not.toBeNull();
   });
 
+  it('always rejects http://[::ffff:169.254.169.254]/latest/meta-data/ and hex-mapped IPv4-mapped IMDS URLs', () => {
+    expect(validateDownstreamUrl('http://[::ffff:169.254.169.254]/latest/meta-data/', {})).not.toBeNull();
+    expect(validateDownstreamUrl('http://[::ffff:a9fe:a9fe]/latest/meta-data/', {})).not.toBeNull();
+    expect(validateDownstreamUrl('http://[::ffff:169.254.169.254]/latest/meta-data/', {
+      NODE_ENV: 'production',
+      ALLOW_PRIVATE_DOWNSTREAM: true,
+    })).not.toBeNull();
+  });
+
+  it('always rejects CGNAT http://100.64.0.1/ and multicast/reserved IPv4 URLs', () => {
+    expect(validateDownstreamUrl('http://100.64.0.1/', {})).not.toBeNull();
+    expect(validateDownstreamUrl('http://100.100.100.200/latest/meta-data/', { NODE_ENV: 'production' })).not.toBeNull();
+    expect(validateDownstreamUrl('http://224.0.0.1/hook', {})).not.toBeNull();
+    expect(validateDownstreamUrl('http://240.0.0.1/hook', {})).not.toBeNull();
+  });
+
   // ── Loopback always rejected in production ─────────────────────────────────
   it('rejects loopback 127.0.0.1 in production', () => {
     expect(validateDownstreamUrl('http://127.0.0.1/hook', { NODE_ENV: 'production' })).not.toBeNull();
@@ -130,13 +146,20 @@ describe('isBlockedAddress', () => {
     expect(isBlockedAddress('fe80::1234:5678', { production: true })).toBe(true);
   });
 
-  it('blocks IPv4-mapped IPv6 addresses for blocked targets', () => {
+  it('blocks IPv4-mapped IPv6 addresses for blocked targets including hex-mapped IMDS and CGNAT', () => {
     expect(isBlockedAddress('::ffff:10.0.0.1', { production: true })).toBe(true);
     expect(isBlockedAddress('::ffff:127.0.0.1', { production: true })).toBe(true);
     expect(isBlockedAddress('::ffff:169.254.1.1', { production: false })).toBe(true);
+    expect(isBlockedAddress('::ffff:169.254.169.254', { production: false })).toBe(true);
+    expect(isBlockedAddress('::ffff:a9fe:a9fe', { production: false })).toBe(true);
+    expect(isBlockedAddress('0:0:0:0:0:ffff:a9fe:a9fe', { production: false })).toBe(true);
+    expect(isBlockedAddress('::ffff:100.64.0.1', { production: false })).toBe(true);
+    expect(isBlockedAddress('::ffff:6440:0001', { production: true })).toBe(true);
     expect(isBlockedAddress('::ffff:192.168.1.1', { production: true })).toBe(true);
     expect(isBlockedAddress('::ffff:172.16.0.1', { production: true })).toBe(true);
     expect(isBlockedAddress('::ffff:0.0.0.0', { production: true })).toBe(true);
+    expect(isBlockedAddress('100.64.0.1', { production: false })).toBe(true);
+    expect(isBlockedAddress('ff02::1', { production: false })).toBe(true);
   });
 
   it('allows public IPv4 and IPv6 addresses', () => {

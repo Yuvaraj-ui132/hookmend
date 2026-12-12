@@ -5,15 +5,124 @@
  * Rules:
  * - Must parse as http or https scheme
  * - Rejects embedded credentials (username/password)
- * - ALWAYS rejects 169.254.0.0/16 (link-local / IMDS) and ::ffff:169.254.0.0/16 in all environments
- * - ALWAYS rejects 0.0.0.0 (unspecified) in all environments
- * - ALWAYS rejects host "metadata.google.internal"
- * - Rejects loopback (127.0.0.0/8, ::1, localhost) in production unless ALLOW_PRIVATE_DOWNSTREAM=true
- * - Rejects private ranges (10/8, 172.16/12, 192.168/16) in production unless ALLOW_PRIVATE_DOWNSTREAM=true
- * - Rejects IPv6 unique local (fc00::/7) and link-local (fe80::/10) in production unless ALLOW_PRIVATE_DOWNSTREAM=true
+ * - Normalizes IPv4-mapped / IPv4-compatible IPv6 addresses to IPv4 before checking
+ * - Uses Node net.BlockList for all blocked/private ranges
+ * - ALWAYS rejects 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 169.254.0.0/16 (IMDS),
+ *   multicast (224.0.0.0/4, ff00::/8), reserved (240.0.0.0/4), ::, fe80::/10,
+ *   and host "metadata.google.internal" in all environments
+ * - Rejects loopback (127.0.0.0/8, ::1, localhost), RFC1918 (10/8, 172.16/12,
+ *   192.168/16), and IPv6 unique local (fc00::/7) in production unless
+ *   ALLOW_PRIVATE_DOWNSTREAM=true
  */
 
 import net from 'node:net';
+
+const ALWAYS_BLOCKED_LIST = new net.BlockList();
+ALWAYS_BLOCKED_LIST.addSubnet('0.0.0.0', 8, 'ipv4');
+ALWAYS_BLOCKED_LIST.addSubnet('100.64.0.0', 10, 'ipv4');
+ALWAYS_BLOCKED_LIST.addSubnet('169.254.0.0', 16, 'ipv4');
+ALWAYS_BLOCKED_LIST.addSubnet('224.0.0.0', 4, 'ipv4');
+ALWAYS_BLOCKED_LIST.addSubnet('240.0.0.0', 4, 'ipv4');
+ALWAYS_BLOCKED_LIST.addAddress('::', 'ipv6');
+ALWAYS_BLOCKED_LIST.addSubnet('fe80::', 10, 'ipv6');
+ALWAYS_BLOCKED_LIST.addSubnet('ff00::', 8, 'ipv6');
+
+const PRIVATE_BLOCK_LIST = new net.BlockList();
+PRIVATE_BLOCK_LIST.addSubnet('127.0.0.0', 8, 'ipv4');
+PRIVATE_BLOCK_LIST.addSubnet('10.0.0.0', 8, 'ipv4');
+PRIVATE_BLOCK_LIST.addSubnet('172.16.0.0', 12, 'ipv4');
+PRIVATE_BLOCK_LIST.addSubnet('192.168.0.0', 16, 'ipv4');
+PRIVATE_BLOCK_LIST.addAddress('::1', 'ipv6');
+PRIVATE_BLOCK_LIST.addSubnet('fc00::', 7, 'ipv6');
+
+/**
+ * Expands a valid IPv6 literal into eight 16-bit integer groups.
+ * Handles compressed `::` notation and embedded dotted-quad IPv4 suffixes.
+ *
+ * @param {string} ip
+ * @returns {number[]|null}
+ */
+function parseIpv6Groups(ip) {
+  let working = ip;
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes('.')) {
+    const v4Part = working.slice(lastColon + 1);
+    if (!net.isIPv4(v4Part)) return null;
+    const octets = v4Part.split('.').map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    working = `${working.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = working.split('::');
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 1 && missing !== 0) return null;
+  if (missing < 0) return null;
+
+  const hextets = [
+    ...left,
+    ...Array.from({ length: missing }, () => '0'),
+    ...right,
+  ];
+  if (hextets.length !== 8) return null;
+
+  return hextets.map((h) => parseInt(h, 16));
+}
+
+/**
+ * Normalizes an IP address string and maps IPv4-mapped (::ffff:0:0/96,
+ * including hex forms like ::ffff:a9fe:a9fe) and IPv4-compatible IPv6
+ * addresses to their canonical IPv4 form before BlockList evaluation.
+ *
+ * @param {string} ip
+ * @returns {{ ip: string, family: 'ipv4'|'ipv6' }|null}
+ */
+export function normalizeIpAddress(ip) {
+  if (!ip || typeof ip !== 'string') return null;
+
+  let cleanIp = ip.trim().toLowerCase();
+  if (cleanIp.startsWith('[') && cleanIp.endsWith(']')) {
+    cleanIp = cleanIp.slice(1, -1);
+  }
+
+  const ver = net.isIP(cleanIp);
+  if (!ver) return null;
+
+  if (ver === 4) {
+    return { ip: cleanIp, family: 'ipv4' };
+  }
+
+  const groups = parseIpv6Groups(cleanIp);
+  if (!groups) return null;
+
+  const isAllZeroPrefix =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0;
+
+  // IPv4-mapped IPv6 (::ffff:x.x.x.x or ::ffff:xxxx:xxxx)
+  const isV4Mapped = isAllZeroPrefix && groups[5] === 0xffff;
+  // IPv4-compatible IPv6 (::x.x.x.x excluding unspecified :: and loopback ::1)
+  const isV4Compat = isAllZeroPrefix && groups[5] === 0 && (groups[6] !== 0 || groups[7] > 1);
+
+  if (isV4Mapped || isV4Compat) {
+    const ipv4 = [
+      (groups[6] >> 8) & 0xff,
+      groups[6] & 0xff,
+      (groups[7] >> 8) & 0xff,
+      groups[7] & 0xff,
+    ].join('.');
+    return { ip: ipv4, family: 'ipv4' };
+  }
+
+  return { ip: cleanIp, family: 'ipv6' };
+}
 
 /**
  * Checks if an IP address is blocked according to environment policy.
@@ -25,62 +134,15 @@ import net from 'node:net';
  * @returns {boolean} true if blocked, false if allowed
  */
 export function isBlockedAddress(ip, { production = false, allowPrivate = false } = {}) {
-  if (!ip || typeof ip !== 'string') return true;
+  const normalized = normalizeIpAddress(ip);
+  if (!normalized) return true; // Invalid IP format is treated as blocked
 
-  let cleanIp = ip.trim().toLowerCase();
-  if (cleanIp.startsWith('[') && cleanIp.endsWith(']')) {
-    cleanIp = cleanIp.slice(1, -1);
+  if (ALWAYS_BLOCKED_LIST.check(normalized.ip, normalized.family)) {
+    return true;
   }
 
-  // Handle IPv4-mapped IPv6 (e.g. ::ffff:10.0.0.1 or ::ffff:127.0.0.1)
-  const mappedMatch = cleanIp.match(/^(?:::ffff:|(?:0+:){5}ffff:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (mappedMatch) {
-    cleanIp = mappedMatch[1];
-  }
-
-  const ver = net.isIP(cleanIp);
-  if (!ver) return true; // Invalid IP format is treated as blocked
-
-  if (ver === 4) {
-    const parts = cleanIp.split('.').map(Number);
-    const [a, b] = parts;
-
-    // 0.0.0.0/8 (unspecified / current network) -> always blocked
-    if (a === 0) return true;
-
-    // 169.254.0.0/16 (link-local / IMDS) -> always blocked in all environments
-    if (a === 169 && b === 254) return true;
-
-    // Loopback 127.0.0.0/8 -> blocked in production unless allowPrivate
-    if (a === 127) {
-      return Boolean(production && !allowPrivate);
-    }
-
-    // Private IPv4: 10/8, 172.16/12, 192.168/16 -> blocked in production unless allowPrivate
-    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
-      return Boolean(production && !allowPrivate);
-    }
-
-    return false;
-  }
-
-  if (ver === 6) {
-    // Unspecified (::) or loopback (::1)
-    if (cleanIp === '::' || cleanIp === '::1' || cleanIp === '0:0:0:0:0:0:0:1' || cleanIp === '0:0:0:0:0:0:0:0') {
-      return Boolean(production && !allowPrivate);
-    }
-
-    // Unique local fc00::/7 (fc00:: - fdff::)
-    if (/^f[cd][0-9a-f]{2}:/i.test(cleanIp) || cleanIp.startsWith('fc') || cleanIp.startsWith('fd')) {
-      return Boolean(production && !allowPrivate);
-    }
-
-    // Link-local fe80::/10 (fe80:: - febf::)
-    if (/^fe[89ab]/i.test(cleanIp)) {
-      return Boolean(production && !allowPrivate);
-    }
-
-    return false;
+  if (production && !allowPrivate && PRIVATE_BLOCK_LIST.check(normalized.ip, normalized.family)) {
+    return true;
   }
 
   return false;
@@ -115,7 +177,7 @@ export function validateDownstreamUrl(url, config = {}) {
     return 'downstreamUrl must not contain embedded credentials';
   }
 
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
 
   // Always reject metadata.google.internal
   if (host === 'metadata.google.internal') {

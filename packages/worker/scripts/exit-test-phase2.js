@@ -194,7 +194,7 @@ async function main() {
   async function postIngest(body, deliveryId) {
     const rawBody = JSON.stringify(body);
     const ts = String(Date.now());
-    const sig = signGenericHmac(secret, ts, rawBody);
+    const sig = signGenericHmac(secret, ts, rawBody, deliveryId);
 
     const res = await fetch(`${apiBase}/ingest/${SLUG}`, {
       method: 'POST',

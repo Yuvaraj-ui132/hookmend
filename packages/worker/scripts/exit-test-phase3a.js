@@ -217,7 +217,7 @@ async function main() {
       const payloadString = JSON.stringify(payload);
       const timestamp = String(Date.now());
       const deliveryId = `deliv_${randomUUID().slice(0, 8)}_${i}`;
-      const signature = signGenericHmac(secret, timestamp, payloadString);
+      const signature = signGenericHmac(secret, timestamp, payloadString, deliveryId);
 
       const res = await fetch(`http://127.0.0.1:${apiPort}/ingest/${SLUG}`, {
         method: 'POST',

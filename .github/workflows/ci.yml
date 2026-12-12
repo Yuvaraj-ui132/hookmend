@@ -26,6 +26,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Secret-Pattern Audit Check
+        run: |
+          if git grep -nE '(^|[^A-Za-z0-9_])(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|BEGIN ([A-Z0-9 ]+)?PRIVATE KEY)' -- . ':(exclude).github/workflows/ci.yml'; then
+            echo "::error::Potential credential or private key pattern detected in tracked files."
+            exit 1
+          fi
+          echo "Secret-pattern audit check passed (0 matches)."
+
       - name: Run unit & integration tests
         run: npm test
         env:
@@ -40,14 +48,7 @@ jobs:
         run: npm run build:dashboard
 
       - name: npm audit (prod dependencies only, fail on high+)
-        # Full audit (npm audit) shows 8 vulnerabilities:
-        #   - 2 critical, 1 high, 5 moderate in DEV dependencies: tinypool (vitest internals), esbuild/vite (vitest), vitest/mocker
-        #   - 2 moderate in PROD: react-router 6.x (GHSA-wrjc-x8rr-h8h6, GHSA-337j-9hxr-rhxg)
-        # --omit=dev leaves only the 2 moderate react-router advisories.
-        # react-router fix requires a breaking v6->v7 upgrade; tracked separately.
-        # These react-router CVEs affect SSR hydration and <Link> redirect -- no server-side attack surface
-        # in the static SPA dashboard. Using --audit-level=high (not critical) is intentional:
-        # it would fail on any newly introduced high/critical prod dependency.
+        # Production dependencies must remain free of high/critical advisories.
         run: npm audit --omit=dev --audit-level=high
 
   integration:

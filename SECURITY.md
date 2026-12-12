@@ -4,33 +4,59 @@
 
 | Version | Supported |
 | ------- | --------- |
-| Latest  | :white_check_mark: |
-| < Latest | :x: |
+| `0.4.x` | :white_check_mark: |
+| `< 0.4.0` | :x: |
 
-Only the latest release on the primary branch receives security updates.
+Only the latest `0.4.x` release line on `master` receives security updates.
 
 ## Reporting a Vulnerability
 
-Please do not report security vulnerabilities through public GitHub issues or public discussions.
+Please **do not** report security vulnerabilities through public GitHub issues, pull requests, or discussions.
 
-To report a vulnerability:
-1. Navigate to the **Security** tab of the Hookmend repository on GitHub.
-2. Select **Advisories** and click **Report a vulnerability** to open a Private Vulnerability Report.
-3. Include detailed reproduction steps, potential impact, and any proof-of-concept payloads.
+To submit a confidential report:
+1. Open the **Security** tab in the Hookmend repository on GitHub.
+2. Choose **Advisories** and click **Report a vulnerability** to open a GitHub Private Vulnerability Report.
+3. Include affected files/endpoints, reproduction steps, impact assessment, and any minimal proof-of-concept request/payload.
 
-Do not use personal email addresses or phone numbers for vulnerability reporting. All security communications must occur through GitHub Private Vulnerability Reporting.
+Please avoid posting sensitive exploit details or private email/phone contact info publicly; keep all disclosure communication inside GitHub Private Vulnerability Reporting. Reports are triaged on a best-effort basis by maintainers.
 
-Reports are handled on a best-effort response basis by the maintainers.
+## Threat Model & Implemented Controls
 
-## Scope
+Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untrusted downstream target URLs configured by operators, and authenticated operator access on `/api/*`. The following controls are implemented and regression-tested:
 
-The following areas are in scope for security review:
-- HMAC signature verification and timestamp replay protection across provider adapters.
-- Server-Side Request Forgery (SSRF) validation on downstream delivery endpoints.
-- Payload value sanitization and redaction mechanisms across logging, SSE streams, and AI proposal generation.
-- Access control and authentication on administrative REST endpoints.
-- AI containment filters and schema compilation validation.
+1. **Inbound Authentication & Replay Protection (`packages/api/src/adapters/`)**
+   - Unparsed body bytes are captured via `express.raw()` before JSON parsing so signatures match the exact wire payload.
+   - Dual adapters verify `HMAC-SHA256` digests with constant-time `crypto.timingSafeEqual`:
+     - `github`: `x-hub-signature-256` + `x-github-delivery` + `x-github-event`.
+     - `generic-hmac`: `x-gateway-signature` over `${timestamp}.${rawBody}`, `x-gateway-delivery-id`, and `x-gateway-timestamp` enforced within a symmetric `±TIMESTAMP_TOLERANCE_SECONDS` (`±300s` default) replay window.
+   - Secret environment variable names and values are never echoed in error responses or logs.
 
-## Critical Limitation & Scope Restriction
+2. **Outbound Downstream Signing (`packages/worker/src/delivery.js`)**
+   - When `OUTGOING_SIGNING_SECRET` is configured, every outbound downstream `POST` carries `x-hookmend-timestamp` (epoch ms) and `x-hookmend-signature: sha256=<hex>` (`HMAC-SHA256` over `${timestamp}.${rawJsonBody}`).
 
-Hookmend is an experimental reference gateway and message infrastructure project. It is **NOT** certified or intended for processing real payment data, credit cards, or financial transactions. Under no circumstances should real production payment payloads or sensitive personal financial information be processed by or routed through this software.
+3. **SSRF & Redirect Protection (`packages/common/src/downstreamUrl.js`, `packages/worker/src/delivery.js`)**
+   - URL scheme (`http:`/`https:` only), embedded credentials rejection, hostname blocklist (`metadata.google.internal`, `0.0.0.0`), and `169.254.0.0/16` link-local metadata filtering run both at registration (`POST`/`PATCH /api/sources`) and at delivery time.
+   - In production (`NODE_ENV=production` unless `ALLOW_PRIVATE_DOWNSTREAM=true`), loopback and private RFC1918/RFC4193/CGNAT ranges are blocked.
+   - Connect-time DNS pinning via a single-shot lookup inside `undici.Agent` prevents DNS rebinding TOCTOU bypasses, and `redirect: 'manual'` treats `3xx` redirects as non-retryable failures (`DOWNSTREAM_REDIRECT`).
+
+4. **NoSQL Injection, ReDoS & Query Hygiene (`packages/api/src/routes/admin.js`)**
+   - Bracketed/operator query keys (`?status[$ne]=...`, `?$...`) and non-string query parameter values are rejected with `400 INVALID_QUERY`.
+   - Body filter identifiers (`sourceId`, `eventType`, `driftFingerprint`, `slug`, `rejectionNote`) undergo explicit `typeof === 'string'` type checks before MongoDB queries.
+   - Search terms escape all regex metacharacters (`[.*+?^${}()|[\]\\]`) and enforce a 200-character length cap before building `$regex` filters; pagination `limit` is strictly clamped to `1..100`.
+
+5. **Prototype Pollution & Nesting Depth Limits (`packages/api/src/routes/ingest.js`)**
+   - Immediately after `JSON.parse`, `sanitizePayload` recursively strips `__proto__`, `constructor`, and `prototype` keys and rejects JSON structures exceeding `20` nesting levels with `400 INVALID_PAYLOAD`.
+
+6. **HTTP Headers, Slowloris Timeouts & Rate Limiting (`packages/api/src/server.js`, `packages/api/src/main.js`)**
+   - `app.disable('x-powered-by')` removes framework fingerprinting; `secureHeaders` emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` globally on `/health`, `/ingest/:sourceSlug`, and `/api/*` (with `GET /api/sse` setting `Cache-Control: no-cache`).
+   - `startApiApp` configures `server.headersTimeout = 15000` (15s) and `server.requestTimeout = 30000` (30s).
+   - `express-rate-limit` protects `/ingest/:sourceSlug` (`INGEST_RATE_LIMIT_MAX`, keyed by `sourceSlug:ip`) and `/api/*` (`ADMIN_RATE_LIMIT_MAX`, keyed by IP).
+   - `GET /health` caches readiness probes for `HEALTH_CACHE_MS` (`2000ms` default).
+
+7. **Zero-Payload Privacy & Log Redaction (`packages/common/src/logger.js`, `packages/common/src/redact.js`)**
+   - Pino logs strip `authorization`, `x-gateway-signature`, `x-hub-signature-256`, and `x-hookmend-signature` on both `req.headers` and `headers`.
+   - Raw webhook payloads are excluded from list endpoints (`/api/events` projection `{ payload: 0, headers: 0 }`), SSE ChangeStream projections, operator UI screens, and Gemini schema repair prompts (`redactSchema` keep-list).
+
+## Experimental Scope Notice
+
+Hookmend is an experimental open-source webhook gateway reference implementation. It is **not** PCI-DSS compliant or certified for regulated financial/payment processing without independent security audit and deployment hardening.

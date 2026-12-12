@@ -1,103 +1,139 @@
 # Contributing to Hookmend
 
-Thank you for your interest in contributing to Hookmend.
+Thank you for contributing to Hookmend. This guide covers the monorepo layout, local development workflows, test suites, adapter guidelines, and commit standards.
 
-## Development Setup
+## Workspace Architecture
+
+Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v0.4.0`:
+
+| Package | Path | Role |
+| --- | --- | --- |
+| `@hookmend/common` | [`packages/common`](packages/common) | Shared constants, MongoDB client/indexes (`MONGO_MAX_POOL_SIZE`), BullMQ queue producer, Pino redacted logger, SSRF IP/URL validator, structural diff/fingerprint/baseline/replay engine, and ChangeStream SSE watcher. |
+| `@hookmend/api` | [`packages/api`](packages/api) | Express 5 gateway: raw-body HMAC ingestion (`POST /ingest/:sourceSlug`), prototype/depth payload guard, admin REST API (`/api/*`) with NoSQL/ReDoS sanitization, rate limiting, global security headers, `/health` cache, and `/api/sse`. |
+| `@hookmend/worker` | [`packages/worker`](packages/worker) | BullMQ `process-event` & `analyze-drift` workers, Ajv Draft-07 validation, DNS-pinned `undici` delivery (`x-hookmend-signature`), backoff retries, dead-letter handling, reconciliation loop (`reconcileOnce`), and optional Gemini proposal client. |
+| `@hookmend/dashboard` | [`packages/dashboard`](packages/dashboard) | React 18 + Vite 5 + React Router 7 operator console (Overview, Live Feed, Quarantine, Proposals, Schemas, Sources, Status, Simulator, Guided Demo). |
+| `@hookmend/simulator` | [`packages/simulator`](packages/simulator) | Synthetic payment-shaped HMAC sender CLI and mock downstream consumer receiver (`port 4001`) for local testing, demos, and fault injection. |
+
+---
+
+## Local Setup & Verification
 
 ### Prerequisites
-- Node.js >= 20
-- npm >= 10
-- Docker and Docker Compose (for local MongoDB replica set and Redis)
 
-### Setup Steps
-1. Clone the repository and install dependencies:
-   ```bash
-   git clone https://github.com/Yuvaraj-ui132/hookmend.git
-   cd hookmend
-   npm install
-   ```
-2. Set up environment configuration:
-   ```bash
-   cp .env.example .env
-   ```
-3. Start backing services via Docker Compose:
-   ```bash
-   docker compose -f infra/docker-compose.yml up -d
-   ```
-4. Seed the database with initial sources and schemas:
-   ```bash
-   npm run seed
-   ```
+- **Node.js `>= 20.19.0`** (CI runs Node 20 LTS; MongoDB driver `7.10.0` requires `>= 20.19.0`) and **npm `>= 10`**
+- **Docker Engine & Docker Compose** (needed only for replica-set integration, exit, chaos, and load tests)
 
-## Running Tests
+### 1. Clone, Install, and Configure
 
-All changes must pass unit, integration, and exit test suites:
-- Run unit and integration tests:
-  ```bash
-  npm test
-  ```
-- Run exit test phases:
-  ```bash
-  npm run exit-test:phase1
-  npm run exit-test:phase2
-  npm run exit-test:phase3a
-  npm run exit-test:phase3b
-  npm run exit-test:phase4
-  ```
-- Run chaos scenarios (requires Docker):
-  ```bash
-  npm run chaos -- --ci --only C1,C2,C4
-  ```
+```bash
+git clone https://github.com/Yuvaraj-ui132/hookmend.git
+cd hookmend
+npm ci
+cp .env.example .env
+```
 
-## Branch and Commit Style
+> Never commit `.env` or any secrets. In production (`NODE_ENV=production`), `ADMIN_API_TOKEN` must be at least 24 characters and `REDIS_URL` must be explicitly configured.
 
-- Branch names should follow conventional prefixes: `feature/name`, `fix/name`, `docs/name`, or `chore/name`.
-- Commit messages follow Conventional Commits format: `<type>(<scope>): <short description>`.
-  Examples:
-  - `feat(api): add stripe provider adapter`
-  - `fix(worker): handle timeout during reconciliation`
-  - `docs: update quickstart guide`
+### 2. Core Fast Checks (No Docker Required)
+
+Run these checks before opening any pull request:
+
+```bash
+# Run all 34 Vitest files (401 unit + mongodb-memory-server integration/UI tests)
+npm test
+
+# Verify the React dashboard production bundle compiles cleanly
+npm run build:dashboard
+
+# Verify production dependencies pass the high/critical security audit gate
+npm audit --omit=dev --audit-level=high
+```
+
+---
+
+## Replica-Set Integration, Exit & Chaos Tests (Docker Required)
+
+ChangeStreams (`GET /api/sse`) and transactional schema promotion (`POST /api/proposals/:id/approve`) require a single-node MongoDB replica set (`rs0`) plus Redis 7:
+
+```bash
+# 1. Start MongoDB 7 (rs0) and Redis 7
+docker compose -f infra/docker-compose.yml up -d
+
+# 2. Seed sample sources (sim-payments, github-main) and v1 schemas
+npm run seed
+
+# 3. Run phased integration exit suites
+npm run exit-test:phase1
+npm run exit-test:phase2
+npm run exit-test:phase3a
+npm run exit-test:phase3b
+npm run exit-test:phase4
+
+# 4. Run CI-safe chaos scenarios (worker SIGKILL, Redis downtime, 100-way dedup race)
+npm run chaos -- --ci --only C1,C2,C4
+
+# Optional: full local chaos suite (C1-C7) and staged load test
+npm run chaos
+npm run load-test
+```
+
+When finished:
+
+```bash
+docker compose -f infra/docker-compose.yml down -v
+```
+
+---
 
 ## Adding a Provider Adapter
 
-Provider adapters reside in `packages/api/src/adapters/` and are registered in `packages/api/src/adapters/index.js`.
+Webhook signature adapters verify raw HTTP bytes **before** JSON parsing and return a standardized result object (`docs/SPEC.md` §9).
 
-### Adapter Contract
+### Registration Checklist
 
-Every adapter must export an asynchronous `verify` function matching the contract from `docs/SPEC.md` §9:
+1. Create `packages/api/src/adapters/<adapter-name>.js` exporting `verify(rawBody, headers, secret)` (plus header constants so UI/tests stay synced).
+2. Register the module in `ADAPTERS` inside [`packages/api/src/routes/ingest.js`](packages/api/src/routes/ingest.js).
+3. Add `<adapter-name>` to `VALID_ADAPTERS` in [`packages/api/src/routes/admin.js`](packages/api/src/routes/admin.js).
+4. Document its required headers in `ADAPTER_HEADERS` inside [`packages/dashboard/src/pages/Sources.jsx`](packages/dashboard/src/pages/Sources.jsx).
+5. Add unit tests covering valid signatures, malformed formats, wrong secrets, stale timestamps (if supported), and missing delivery IDs in `packages/api/test/unit/adapters.test.js`.
+
+### Required Invariants (Do Not Bypass)
+
+- **Raw-buffer HMAC & `timingSafeEqual`:** Compute digests directly from `rawBody` (`Buffer`) without re-serializing JSON, and compare fixed-length buffers using `crypto.timingSafeEqual`.
+- **Replay window:** If the provider sends a timestamp header, reject both past and future skew outside `TIMESTAMP_TOLERANCE_SECONDS`.
+- **Preserve downstream pipeline guards:** Do **not** skip `sanitizePayload` (`packages/api/src/routes/ingest.js`, strips `__proto__`/`constructor`/`prototype` and limits nesting to `20` levels), `ALLOWED_HEADERS` filtering, or worker-side DNS pinning + `redirect: 'manual'` SSRF checks.
+- **No secret leakage:** Never log `secret`, raw signature headers, or env var names (`source.secretEnvVar`), and return only standardized error codes:
+  - `SIGNATURE_MISSING`, `SIGNATURE_FORMAT`, `SIGNATURE_INVALID`
+  - `TIMESTAMP_MISSING`, `TIMESTAMP_INVALID`, `TIMESTAMP_STALE`
+  - `EVENT_ID_MISSING`
 
 ```javascript
 /**
- * @param {Buffer} rawBody - Raw unparsed request body buffer
- * @param {Record<string, string>} headers - Lowercased HTTP headers
- * @param {string} secret - Shared secret value from environment
+ * Example adapter signature contract
+ * @param {Buffer} rawBody
+ * @param {Record<string, string>} headers - lowercased HTTP headers
+ * @param {string} secret
  * @returns {Promise<{
  *   ok: boolean,
- *   eventId: string|null,
- *   eventType: string|null,
- *   timestamp: number|null,
- *   error: string|null
+ *   eventId: string | null,
+ *   eventType: string | null,
+ *   timestamp: number | null,
+ *   error: string | null
  * }>}
  */
 export async function verify(rawBody, headers, secret) {
-  // 1. Extract required headers (signature, timestamp, delivery id)
-  // 2. Validate format (e.g. hex length, structure)
-  // 3. Verify timestamp tolerance window (reject stale or future timestamps)
-  // 4. Compute HMAC over rawBody (or canonical string) using crypto.createHmac
-  // 5. Compare signatures using crypto.timingSafeEqual
-  // 6. Return standardized result
+  // Verify header presence, format, timestamp tolerance, and timingSafeEqual HMAC
 }
 ```
 
-### Standardized Error Codes
+---
 
-When verification fails, `ok` must be `false` with one of the following error codes:
-- `SIGNATURE_MISSING`: Signature header not found.
-- `SIGNATURE_FORMAT`: Signature does not match expected format (e.g. invalid length or non-hex).
-- `SIGNATURE_INVALID`: Signature mismatch.
-- `TIMESTAMP_MISSING`: Timestamp header missing.
-- `TIMESTAMP_INVALID`: Timestamp format is malformed or non-numeric.
-- `TIMESTAMP_STALE`: Timestamp falls outside the acceptable tolerance window.
-- `EVENT_ID_MISSING`: Unique delivery or event identifier header missing.
+## Branches & Commit Conventions
 
-Never expose secrets or environment variable names in error return values or logs.
+- Branch naming: `feat/<topic>`, `fix/<topic>`, `security/<topic>`, `docs/<topic>`, `chore/<topic>`.
+- Commit messages follow **Conventional Commits**: `<type>(<scope>): <summary>`
+  - `feat(api): add stripe webhook adapter`
+  - `fix(worker): handle empty backoff delay during recovery`
+  - `security(hardening): tighten regex escaping in admin queries`
+  - `docs(oss): update quickstart instructions`
+- Target pull requests against `master` and complete [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md).

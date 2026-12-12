@@ -1,344 +1,192 @@
-# Hookmend — Self-Healing Webhook Gateway
+# Hookmend
 
-A webhook gateway that verifies, stores, validates, and delivers webhooks while quarantining schema drift for human-approved repair and replay.
+A self-healing, replay-safe webhook ingestion and delivery gateway built on Node.js, Express 5, MongoDB 7, and Redis/BullMQ. Hookmend verifies unparsed payloads, deduplicates at-least-once deliveries, prevents SSRF and NoSQL/prototype abuse, recovers lost Redis state automatically, and quarantines unexpected payload drift for PII-redacted schema repair.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/Yuvaraj-ui132/hookmend/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuvaraj-ui132/hookmend/actions/workflows/ci.yml)
-
----
-
-## Highlights
-
-- **381 automated Vitest tests across 34 files** pass locally via `npm test` without requiring Docker.
-- **7 of 7 Docker chaos scenarios** pass on commit 2052713, recovering from worker kills, Redis downtime and flushes, 100-way dedup races, downstream 503s, and AI rate limits.
-- **7,045 of 7,045 load-test events** were accepted and delivered with 0 errors and 0 dead letters up to 100 RPS on commit 2052713.
-- **2 ingest guards run before HTTP 200:** timing-safe raw-body HMAC-SHA256 signature verification with replay timestamps and compound unique deduplication in MongoDB.
-- **5 delivery retries** execute with exponential backoff, consumer dedup headers, connect-time DNS pinning, and strict redirect blocking.
-- **1 human approval step gates every schema update:** drifted payloads enter quarantine, structural diffs strip PII, candidate schemas replay up to 1,000 events in memory, and schema promotion runs inside a MongoDB transaction.
+[![Node.js >= 20.19](https://img.shields.io/badge/Node.js-%3E%3D20.19-339933.svg)](package.json)
+[![MongoDB 7 Replica Set](https://img.shields.io/badge/MongoDB-7%20rs0-47A248.svg)](infra/docker-compose.yml)
+[![Redis 7 / BullMQ](https://img.shields.io/badge/Redis-7%20%2F%20BullMQ-DC382D.svg)](infra/docker-compose.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 <!-- demo: add docs/media/demo.gif here -->
 
 ---
 
-## The Problem
+## System Architecture & Data Flow
 
-Webhook providers change payloads without notice—adding fields, changing primitive types, or removing required keys. Downstream consumers either throw `500`s and drop events or fail schema checks and lose retries. Teams end up digging through logs under incident load to patch parsers and manually ask providers for replays.
-
----
-
-## What It Does
-
-Hookmend intercepts incoming webhooks and executes this pipeline:
-
-1. **Raw Body Verification:** Computes `HMAC-SHA256` signatures over the unparsed request buffer using `crypto.timingSafeEqual` and checks request timestamps against `TIMESTAMP_TOLERANCE_SECONDS`.
-2. **Idempotent Deduplication:** Writes events behind a MongoDB compound unique index (`sourceId` + `eventId`), returning `HTTP 200` with `deduplicated: true` on `E11000` duplicates.
-3. **Durable Persistence & Enqueue:** Persists events as `received` in MongoDB before returning `200 OK`, then enqueues a job onto the BullMQ `process-event` queue using fail-fast Redis producer settings.
-4. **JSON Schema Validation:** Evaluates payloads in the worker against the source's active JSON Schema (Draft-07) using Ajv.
-5. **Quarantine on Drift:** Moves mismatched payloads to `quarantined`, computes a canonical `driftFingerprint`, and enqueues structural analysis rather than rejecting the webhook with `4xx`.
-6. **Baseline Schema Synthesis:** Automatically generates a backward-compatible candidate Draft-07 schema covering widened types or added/missing fields.
-7. **Optional Redacted AI Proposal:** When `ENABLE_AI=true`, sends only structural diffs (field paths and inferred types, never payload values or PII) to Google Gemini and falls back cleanly if Gemini is disabled or rate-limited.
-8. **Operator Review & Replay:** Operators inspect structural diffs in the React dashboard, test the candidate schema in memory against up to `REPLAY_MAX_EVENTS` quarantined events, and edit if needed.
-9. **Transactional Promotion & Redelivery:** Approving a proposal runs a MongoDB transaction that deactivates the old schema, activates the new version, and moves matching quarantined events to `requeue_pending` for redelivery.
-10. **Periodic Reconciliation:** A background loop inside the worker catches unenqueued `received`, `requeue_pending`, and stale `processing`/`failed` events after queue restarts or Redis flushes.
-
----
-
-## How to See the Demo
-
-Run the interactive walkthrough locally (the recorded walkthrough GIF will be saved at `docs/media/demo.gif` once recorded; see [`docs/media/RECORDING.md`](docs/media/RECORDING.md)):
-
-1. Complete the [Quickstart](#quickstart) steps below with `ENABLE_SIMULATOR_API=true` in `.env` and run `npm run seed`.
-2. Open [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_TOKEN` (default `change-me`).
-3. Click **Guided Demo** (`/demo`) in the sidebar (or **Simulator** (`/simulator`)) to dispatch synthetic `sim-payments` webhooks (`none` baseline, then `add_currency` drift).
-4. Open **Quarantine** (`/quarantine`) and **Proposals** (`/proposals`) to inspect the value-free structural diff and proposed JSON Schema, then approve the repair (runs in-memory replay and promotes the schema transactionally).
-5. Watch events transition to `delivered` on **Overview** (`/`), **Live Feed** (`/feed`), or **Status** (`/status`). Raw payload values remain hidden across all dashboard views.
-
----
-
-## Architecture
+Rather than failing mutated provider payloads with HTTP `4xx` responses (which causes upstream integrations to silently break or pause), Hookmend quarantines drifted events, isolates PII from repair analysis, and replays candidate JSON Schemas before atomic promotion.
 
 ```mermaid
-graph TB
-    subgraph External ["External Webhook Producers"]
+flowchart TB
+    subgraph External["External Webhook Senders"]
         GH["GitHub Webhooks"]
-        SIM["Webhook Simulator"]
+        HMAC["Generic HMAC & Simulator"]
     end
 
-    subgraph GatewayAPI ["Gateway API - Express 5"]
-        RL["express-rate-limit"]
-        RAW["Raw Body Buffer Parser"]
-        ADAPT["Provider Adapters: github / generic-hmac"]
-        ING["POST /ingest/:sourceSlug"]
-        ADMIN["Admin REST API: /api/*"]
-        SSE_HUB["Shared ChangeStream SSE Hub"]
+    subgraph API["Gateway API (@hookmend/api)"]
+        ING["POST /ingest/:sourceSlug (rawBody + HMAC + depth/proto guard)"]
+        ADM["Admin REST & SSE (/api/*)"]
     end
 
-    subgraph Queues ["Redis / BullMQ"]
-        Q_PROC["process-event queue"]
+    subgraph Queues["Redis 7 / BullMQ"]
+        Q_EVT["process-event queue"]
         Q_DRIFT["analyze-drift queue"]
     end
 
-    subgraph Workers ["Async Background Workers"]
-        PEW["process-event worker: Ajv validate & DNS-pinned delivery"]
-        ADW["analyze-drift worker: diff, baseline/Gemini proposal, replay"]
-        RECON["Reconciliation Loop"]
-        DLH["Failed Hook / Dead-Letter Handler"]
+    subgraph Workers["Async Workers (@hookmend/worker)"]
+        PEW["processEvent (Ajv validate & DNS-pinned delivery)"]
+        ADW["analyzeDrift (diff, baseline / redacted Gemini, replay)"]
+        REC["reconcileOnce recovery loop"]
     end
 
-    subgraph Downstream ["Downstream Consumers"]
-        TARGET["Target Webhook Endpoint"]
+    subgraph Storage["MongoDB 7 Replica Set (rs0)"]
+        DB[("sources, events, schemas, proposals, audit_log")]
     end
 
-    subgraph Storage ["MongoDB Replica Set"]
-        COL_SRC[(sources)]
-        COL_EVT[(events - TTL on expireAt)]
-        COL_SCH[(schemas - partial active index)]
-        COL_PROP[(proposals - partial pending index)]
-        COL_AUDIT[(audit_log)]
+    subgraph Console["Operator Console (@hookmend/dashboard)"]
+        SPA["React 18 + Vite 5 + React Router 7"]
     end
 
-    subgraph Frontend ["Operator Dashboard"]
-        UI["React 18 + Vite 5 SPA"]
-    end
+    GH -->|"x-hub-signature-256"| ING
+    HMAC -->|"x-gateway-signature"| ING
+    ING -->|"1. Persist (E11000 dedup)"| DB
+    ING -->|"2. Enqueue job"| Q_EVT
+    ING -->|"3. HTTP 200"| External
 
-    GH -->|"POST raw body + x-hub-signature-256"| RL
-    SIM -->|"POST raw body + x-gateway-signature"| RL
-    RL --> RAW
-    RAW --> ADAPT
-    ADAPT --> ING
-    ING -->|"1. Lookup source"| COL_SRC
-    ING -->|"2. Insert event, catch E11000"| COL_EVT
-    ING -->|"3. Enqueue job"| Q_PROC
-    ING -->|"4. Return 200 OK"| External
-
-    Q_PROC --> PEW
-    PEW -->|"Fetch active schema"| COL_SCH
-    PEW -->|"Validation OK: HTTP POST, no 3xx redirect"| TARGET
-    PEW -->|"Validation Drift: status quarantined"| COL_EVT
-    PEW -->|"Enqueue drift analysis"| Q_DRIFT
-    PEW -->|"Max Attempts / Blocked URL"| DLH
-    DLH -->|"status: dead + expireAt"| COL_EVT
+    Q_EVT --> PEW
+    PEW -->|"Valid: HTTP POST (no 3xx)"| Target["Downstream Consumer"]
+    PEW -->|"Drift: status=quarantined"| DB
+    PEW -->|"Enqueue drift"| Q_DRIFT
 
     Q_DRIFT --> ADW
-    ADW -->|"Read quarantined events & run replay"| COL_EVT
-    ADW -->|"Insert proposal"| COL_PROP
+    ADW -->|"Write pending_review"| DB
+    REC -->|"Poll unqueued & stale events"| Q_EVT
 
-    ADMIN -->|"Approve proposal, replay & requeue"| Storage
-    RECON -->|"Poll received, requeue_pending & stale jobs"| Q_PROC
-
-    Storage -.->|"ChangeStream"| SSE_HUB
-    SSE_HUB -->|"SSE Stream"| UI
-    UI -->|"Admin Actions"| ADMIN
+    DB -.->|"ChangeStream SSE"| ADM
+    ADM <-->|"Review & Approve Transaction"| SPA
 ```
 
-### Component Summary
-
-| Component | Package / Path | Primary Technology | Responsibility |
-| --- | --- | --- | --- |
-| Ingest & Admin API | `packages/api` | Express 5, Node.js | Signature verification, deduplication, raw body buffering, event persistence, admin REST & SSE endpoints. |
-| Event & Drift Workers | `packages/worker` | BullMQ, Ajv, Undici, `@google/genai`, ioredis | Schema validation, DNS-pinned HTTP delivery, backoff retries, reconciliation loop, structural diffing, baseline/Gemini proposal synthesis, replay, dead-letter transitions. |
-| Shared Core | `packages/common` | Node.js, Ajv, MongoDB driver, Pino | Status constants, redacted logger, diff/fingerprint/baseline/replay helpers, ChangeStream SSE watcher, SSRF IP/URL validator. |
-| Storage | `infra/docker-compose.yml` | MongoDB 7 (`rs0` replica set) | Compound unique dedup index, partial active schema & pending proposal indexes, TTL retention on `delivered`/`dead` events. |
-| Message Broker | `infra/docker-compose.yml` | Redis 7 | BullMQ queues (`process-event`, `analyze-drift`) and retry backoff schedules. |
-| Dashboard | `packages/dashboard` | React 18, Vite 5, React Router 6 | Live event stream (SSE), quarantine review, schema diff & replay UI, sources/schemas CRUD, simulator & guided demo. |
-| Simulator | `packages/simulator` | Node.js | Synthetic payment-shaped webhook sender with drift presets and mock downstream receiver. |
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for collection indexes, state transitions, and sequence diagrams, and [docs/SPEC.md](docs/SPEC.md) for the full technical specification (`D1`–`D57`).
 
 ---
 
-## Quickstart
+## Core Reliability & Security Guarantees
+
+- **Raw-Buffer HMAC Verification & Replay Guard:** Computes constant-time `crypto.timingSafeEqual` `HMAC-SHA256` signatures directly over unparsed `express.raw()` buffers before JSON parsing (`github` via `x-hub-signature-256`; `generic-hmac` via `x-gateway-signature` + `±300s` `x-gateway-timestamp` replay checks).
+- **MongoDB-First Deduplication & Reconciliation Recovery:** Persists incoming events behind a unique `{ sourceId, eventId }` index (`E11000` returns `HTTP 200 { deduplicated: true }`) prior to queue dispatch, while [`reconcileOnce`](packages/worker/src/reconcile.js) automatically sweeps unqueued `received`, `requeue_pending`, and stale `processing`/`failed` events after Redis outages or flushes.
+- **BullMQ Retries & Dead-Letter Quarantine:** Executes up to `PROCESS_EVENT_ATTEMPTS` (`5`) exponential backoff deliveries (`computeBackoff`), moving exhausted deliveries or blocked targets to `dead` with configurable TTL retention (`EVENT_TTL_DAYS`), while schema mismatches move to `quarantined` without dropping events.
+- **Connect-Time DNS-Pinned SSRF & Redirect Controls:** [`validateDownstreamUrl`](packages/common/src/downstreamUrl.js) rejects non-HTTP(S) protocols, embedded credentials, metadata hostnames, and link-local/private IPs; [`deliverEvent`](packages/worker/src/delivery.js) performs single-shot DNS pinning inside `undici.Agent` and disables redirects (`redirect: 'manual'`, rejecting `3xx` as `DOWNSTREAM_REDIRECT`).
+- **Optional Outgoing Consumer Signing:** Setting `OUTGOING_SIGNING_SECRET` signs every downstream `POST` with `x-hookmend-timestamp` and `x-hookmend-signature: sha256=<hex>` over `${timestamp}.${rawJsonBody}`, alongside `x-hookmend-event-id` for consumer idempotency.
+- **NoSQL, ReDoS, Prototype & Slowloris Hardening:** Rejects operator/bracketed query keys (`?status[$ne]=...` -> `400 INVALID_QUERY`), validates body filter strings, escapes `$regex` search metacharacters (`200`-char cap), clamps pagination limits to `1..100`, strips `__proto__`/`constructor`/`prototype` keys with a `20`-level JSON nesting limit (`400 INVALID_PAYLOAD`), disables `x-powered-by`, enforces global `secureHeaders`, and sets `headersTimeout = 15000ms` / `requestTimeout = 30000ms`.
+- **PII-Redacted Schema-Drift Proposals:** Structural diffs (`diff.js`), deterministic baselines (`baseline.js`), and optional Gemini proposals (`redactSchema` strips enums, examples, defaults, and all payload values) evaluate against up to `1,000` quarantined events (`replayEvents`) before transactional human activation.
+
+---
+
+## Quickstart (Local Development & Test Suite)
 
 ### Prerequisites
 
-- **Node.js** `>= 20` and **npm**
-- **Docker Engine** & **Docker Compose** (for local MongoDB 7 replica set + Redis 7)
+- **Node.js `>= 20.19.0`** and **npm `>= 10`**
+- **Docker Engine & Docker Compose** (required for local MongoDB 7 replica set `rs0` + Redis 7)
 
-### 1. Install and Configure
+### 1. Install, Start Backing Services & Seed
 
 ```bash
 git clone https://github.com/Yuvaraj-ui132/hookmend.git
 cd hookmend
-npm install
+npm ci
 cp .env.example .env
-```
 
-> Set `ENABLE_SIMULATOR_API=true` in `.env` if you want to trigger webhooks from the dashboard **Simulator** or **Guided Demo** pages.
-
-### 2. Start MongoDB & Redis and Seed Sample Sources
-
-```bash
+# Start MongoDB 7 (rs0 replica set) and Redis 7
 docker compose -f infra/docker-compose.yml up -d
+
+# Seed initial sources (sim-payments, github-main) and v1 schemas
 npm run seed
 ```
 
-### 3. Run the 4 Local Processes
+> Enable `ENABLE_SIMULATOR_API=true` in `.env` if you want to trigger synthetic payment webhooks from the **Guided Demo** (`/demo`) or **Simulator** (`/simulator`) UI. See [`docs/CONFIG.md`](docs/CONFIG.md) and [`.env.example`](.env.example) for all environment variables.
 
-Start the downstream receiver, BullMQ worker, Gateway API, and React dashboard (in separate terminals, or background jobs in your shell):
+### 2. Start Local Services
+
+Run the API, worker, dashboard, and (optionally) the mock downstream receiver:
 
 ```bash
-# Terminal 1: mock downstream webhook consumer (port 4001)
+# Terminal 1: Gateway API + Admin REST + SSE (port 3000)
+node --env-file=.env packages/api/src/main.js
+
+# Terminal 2: BullMQ delivery worker, drift analyzer & reconciler
+node --env-file=.env packages/worker/src/main.js
+
+# Terminal 3: React 18 operator console (port 5173)
+npm run dev --workspace=packages/dashboard
+
+# Terminal 4 (optional): Local mock downstream webhook receiver (port 4001)
 node packages/simulator/src/receiver.js
-
-# Terminal 2: BullMQ processor, drift worker, and reconciliation loop
-node packages/worker/src/main.js
-
-# Terminal 3: Express 5 API gateway and admin/SSE server (port 3000)
-npm run dev
-
-# Terminal 4: Vite operator dashboard (port 5173)
-npm run dev:dashboard
 ```
 
 Open [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_TOKEN` from `.env` (default in `.env.example`: `change-me`).
 
----
+### 3. Verify Test Suite, Build & Audit Gate
 
-## Configuration
+```bash
+# Run all 401 unit, integration, and dashboard tests across 34 files (no Docker required)
+npm test
 
-Essential environment variables for getting started (see [`docs/CONFIG.md`](docs/CONFIG.md) and [`.env.example`](.env.example) for the complete reference):
+# Build the production React dashboard bundle
+npm run build:dashboard
 
-| Environment Variable | Default Value | Description |
-| --- | --- | --- |
-| `MONGODB_URI` | `mongodb://localhost:27017/hookmend?directConnection=true` | MongoDB connection URI (replica set required for ChangeStreams). |
-| `REDIS_URL` | `redis://localhost:6379` | Redis connection URL for BullMQ. |
-| `ADMIN_API_TOKEN` | `change-me` | Bearer token for administrative REST and SSE endpoints (min 24 chars in production). |
-| `ENABLE_SIMULATOR_API` | `false` | Enable `POST /api/simulate` for the dashboard Simulator and Guided Demo. |
-| `ENABLE_AI` | `false` | Enable Google Gemini schema proposals (`false` uses deterministic baseline only). |
-| `GEMINI_API_KEY` | *(empty string)* | Google Gen AI API key (required when `ENABLE_AI=true`). |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model ID used for redacted schema proposals. |
-| `ALLOW_PRIVATE_DOWNSTREAM` | `false` | Allow loopback/private IPs downstream (development/test only). |
-
-> `GEMINI_MODEL` is configurable in `.env` (defaults to `gemini-3.8-flash`). See [`docs/CONFIG.md`](docs/CONFIG.md) for queue, retry, reconciliation, SSE, and rate-limit variables.
-
----
-
-## Testing
-
-No linter script is configured in `package.json`. GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`, `npm run build:dashboard`, `npm audit --omit=dev --audit-level=high`, all Docker phase exit tests (`phase1`–`phase4`), and chaos scenarios `C1,C2,C4` against Docker MongoDB 7 + Redis 7.
-
-| Command | Scope | What It Verifies |
-| --- | --- | --- |
-| `npm test` | **34 files, 381 tests** (Vitest, no Docker needed) | `api` (`11` files), `common` (`10` files), `dashboard` (`7` files), `worker` (`6` files): HMAC adapters, routes, contract checks, diff/baseline/replay, SSRF URL & DNS pinning, reconciliation, UI components, zero-payload DOM scan. |
-| `npm run build:dashboard` | Vite build (`packages/dashboard`) | Production bundle build of the React 18 SPA. |
-| `npm audit --omit=dev --audit-level=high` | Production dependencies | Fails only on high/critical runtime advisories (exits `0`). |
-| `npm run exit-test:phase1` | Integration (Docker required) | Raw-body HMAC verification, MongoDB persistence, dedup. |
-| `npm run exit-test:phase2` | Integration (Docker required) | BullMQ dispatch, Ajv validation, downstream HTTP delivery & retries. |
-| `npm run exit-test:phase3a` | Integration (Docker required) | Drift quarantine, baseline schema synthesis, AI fallback, atomic promotion. |
-| `npm run exit-test:phase3b` | Integration (Docker required) | Shared ChangeStream SSE hub, SSRF guards, simulator endpoint, dashboard API. |
-| `npm run exit-test:phase4` | Integration (Docker required) | End-to-end delivery, reconciliation recovery, dead-letter handling. |
-| `npm run chaos` | Fault injection (Docker required) | Scenarios C1–C7 (`worker SIGKILL`, Redis outage/`FLUSHALL`, dedup race, 503 retries/requeue, AI 429 fallback). |
-| `npm run load-test` | Staged load (Docker required) | Throughput, `p50`/`p95`/`p99`/max ingest latency, and drain time up to 100 RPS. |
-
----
-
-## Measured Results
-
-> Single laptop, API in-process, local Docker services; not production capacity.
-> Results below were measured on commit `2052713` (`2026-11-30`); full generated reports are in [`docs/CHAOS.md`](docs/CHAOS.md) and [`docs/PERF.md`](docs/PERF.md).
-
-### Chaos Test Suite Results (Measured on commit `2052713`, `2026-11-30`)
-
-Full report in [`docs/CHAOS.md`](docs/CHAOS.md). Environment: `Windows_NT 10.0.26300`, `Node v24.16.0`, `Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz (8 cores)`, `16 GB RAM`, chaos worker knobs (`lockDuration=4000ms`, `stalledInterval=2000ms`, `maxStalledCount=3`, `STALE_JOB_THRESHOLD_MS=10000ms`).
-
-| Scenario | Injected Fault | Assertion | Result | Recovery (s) |
-| --- | --- | --- | --- | --- |
-| C1 | Worker SIGKILL mid-delivery (receiver slow 3s) | All 20 delivered, exactly 20 docs, 0 dead, receiver saw each id >= 1 | PASS — 20/20 delivered, 5 ids seen >1 (at-least-once), recovery 2185ms | 2 |
-| C2 | Redis stopped during ingest | All 20 HTTP 200 < 3000ms, 20 stored `received`, all delivered after Redis restart | PASS — 20/20 HTTP 200 while Redis down; all 20 delivered in 2s post-restart (8s total) | 2 |
-| C3 | Redis `FLUSHALL` while events in flight | All 30 delivered, 0 dead, 0 stuck in any non-terminal state | PASS — 30/30 delivered after Redis `FLUSHALL`; 0 duplicate deliveries (at-least-once); 4714ms total | 5 |
-| C4 | 100 concurrent requests with same delivery id | 1 doc, 1 not-dedup, 99 dedup, receiver saw exactly 1 request | PASS — 1 unique doc, 1 not-dedup, 99 dedup, receiver saw 1 request | 3 |
-| C5 | Downstream 503 for ~3s (shorter than retry window) | All 20 delivered, 0 dead | PASS — 20/20 delivered, 0 dead, attempt distribution `{"3":20}` | 2 |
-| C6 | Downstream 503 until all events dead, then requeue | All go `dead`; requeue via admin API; all delivered | PASS — 20 events went dead; requeued 20; all 20 delivered after recovery | 14 |
-| C7 | Fake AI client always throws 429-style error | Proposal with `aiUsed=false`, `aiFailureReason=AI_RATE_LIMITED`; no crash; baseline schema exists | PASS — Proposal created with `aiUsed=false`, `aiFailureReason=AI_RATE_LIMITED`; baseline replay covered 1 events | 16 |
-
-### Performance Load Test Results (Measured on commit `2052713`, `2026-11-30`)
-
-Full report in [`docs/PERF.md`](docs/PERF.md). Environment: `Windows_NT 10.0.26300`, `Node v24.16.0`, `Intel(R) Core(TM) i5-8350U CPU @ 1.70GHz (8 cores)`, `16 GB RAM`.
-
-| Target RPS | Config Duration (s) | Actual Elapsed (s) | Attempted | Accepted | Errors | Achieved RPS | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 | 30 | 30 | 299 | 299 | 0 | 10 | 24 | 41 | 104 | 202 |
-| 25 | 30 | 30 | 749 | 749 | 0 | 25 | 12 | 22 | 29 | 128 |
-| 50 | 30 | 30 | 1499 | 1499 | 0 | 50 | 12 | 16 | 38 | 122 |
-| 100 | 30 | 30.1 | 2999 | 2999 | 0 | 99.8 | 15 | 25 | 60 | 131 |
-| baseline (~8.33 target) | 180 | 180 | 1499 | 1499 | 0 | 8.3 | 20 | 35 | 46 | 120 |
-
-- **Baseline rate:** `499.7` events/min (`1,499/1,499` HTTP `200`, `0` errors over `180s`)
-- **Total across all stages:** `7,045` attempted, `7,045` accepted, `7,045` delivered, `0` dead
-- **Queue drain time after load:** `2,051 ms` (`2s`), max sampled queue depth: `0`
-
----
-
-## What I Built & Key Decisions
-
-- **Raw-body HMAC verification (`packages/api`):** I mounted `express.raw()` specifically on `/ingest/:sourceSlug` so signatures are checked with `crypto.timingSafeEqual` against the exact incoming byte buffer and timestamp replay window before JSON parsing can alter formatting.
-- **Compound unique dedup before returning `200` (`packages/api`, `packages/common`):** I persist incoming events in MongoDB behind a unique `(sourceId, eventId)` index (`E11000` caught and returned as `deduplicated: true`) before responding `200 OK` and queueing, so accepted webhooks are never acknowledged before durable storage.
-- **Quarantine instead of `4xx` rejection (`packages/worker`):** Rather than rejecting schema-drifted payloads with HTTP `4xx`—which causes webhook providers to disable integrations—I transition them to `quarantined` with a deterministic `driftFingerprint` (`fingerprint.js`) and structural diff (`diff.js`).
-- **MongoDB reconciliation loop (`packages/worker/src/reconcile.js`):** Because Redis queues can be dropped or flushed, I run a periodic reconciler in the worker that discovers unqueued `received`, `requeue_pending`, and stale `processing`/`failed` events in MongoDB and re-enqueues them.
-- **Human-approved schema activation with replay (`packages/worker`, `packages/api`):** Neither deterministic baselines nor optional Gemini suggestions auto-activate. Operators inspect value-free diffs, validate the candidate schema in memory against quarantined payloads, and trigger a MongoDB transaction that promotes the new schema and requeues affected events.
-- **Connect-time DNS pinning & redirect blocking (`packages/common`, `packages/worker`):** Beyond registration-time checks, I built a single-shot lookup inside an `undici.Agent` (`delivery.js`) that checks resolved IPs against `isBlockedAddress` at TCP connect time and disables automatic 3xx redirects (`redirect: 'manual'`), closing DNS rebinding and redirect SSRF bypasses.
-
----
-
-## Security Model
-
-- **Raw-Body HMAC & Replay Window:** Signatures are checked over unparsed bytes via `crypto.timingSafeEqual`, and timestamps outside `TIMESTAMP_TOLERANCE_SECONDS` are rejected.
-- **Ingest Rate Limiting:** `express-rate-limit` caps bursts per source and client (`INGEST_RATE_LIMIT_MAX`).
-- **Downstream SSRF & Redirect Controls:** Blocks private, loopback, link-local, and metadata IP ranges at both source registration and worker connect time (`undici.Agent`), and treats `3xx` redirects as non-retryable failures (`DOWNSTREAM_REDIRECT` / `DOWNSTREAM_BLOCKED`). Loopback is only permitted when `NODE_ENV !== 'production'` or `ALLOW_PRIVATE_DOWNSTREAM=true`.
-- **Zero Payload Values in Logs and AI:** Pino log redaction strips `authorization`, `x-gateway-signature`, and `x-hub-signature-256`; SSE notifications and Gemini prompts omit payload values.
-- **Admin Bearer Auth:** Admin REST and SSE endpoints require `Authorization: Bearer <ADMIN_API_TOKEN>`, held in memory/`sessionStorage` (never `localStorage`) in the dashboard.
-
----
-
-## Status and Limitations
-
-> [!WARNING]
-> Hookmend is an experimental reference implementation and architectural demonstration. It is **not** certified or intended for production payment handling, financial transactions, or unreviewed production deployments.
-
-### Known Limitations
-
-1. **Static Admin Bearer Token:** Admin endpoints use a shared static bearer token rather than per-user RBAC or JWTs.
-2. **Free-Tier Tuning:** Connection pools and rate defaults assume local development or small tiers (such as MongoDB Atlas M0).
-
-### Current Dependency Advisories
-
-From local runs of `npm audit --omit=dev --audit-level=high` and `npm audit`:
-
-- **Production dependencies (`npm audit --omit=dev --audit-level=high` exited with code `0`):** `react-router` / `react-router-dom` (`6.0.0 - 7.17.0`) has `2` moderate advisories (`GHSA-wrjc-x8rr-h8h6` open redirect via backslash, `GHSA-337j-9hxr-rhxg` SSR hydration constructor injection). The dashboard is a static client-side SPA with no SSR hydration; upgrading requires a major jump to `react-router-dom@7`.
-- **Development dependencies (`npm audit` exited with code `1`, `8 vulnerabilities (5 moderate, 1 high, 2 critical)` total):** `follow-redirects` was resolved via non-breaking `npm audit fix`; remaining advisories are in `tinypool <=2.1.1` / `vitest` (`2` critical: `GHSA-5gmw-xhrv-c9v3`, `GHSA-85c8-ppgw-ccpr`), `vite` (`1` high), and `@vitest/mocker` / `esbuild` / `vite-node` (moderate), all scoped to local Vitest/Vite dev tooling alongside the 2 moderate `react-router` advisories (`--force` upgrades required).
-
----
-
-## Project Structure
-
-```text
-.
-├── infra/
-│   ├── docker-compose.yml       # MongoDB 7 replica set (rs0) & Redis 7
-│   └── seed/seed.js             # Idempotent sample sources & schemas
-├── packages/
-│   ├── api/                     # Express 5 ingest gateway, admin REST API, SSE endpoints
-│   ├── common/                  # Constants, DB client, logger, Ajv, diff/fingerprint/replay, SSRF validator
-│   ├── dashboard/               # React 18 + Vite 5 + React Router 6 operator SPA
-│   ├── simulator/               # Synthetic HMAC webhook sender & mock receiver
-│   └── worker/                  # BullMQ event/drift workers, DNS-pinned delivery, reconciler, chaos/load scripts
-├── docs/                        # SPEC.md, CONFIG.md, CHAOS.md, PERF.md, media/
-├── package.json                 # npm workspaces root
-├── CONTRIBUTING.md
-├── LICENSE
-└── SECURITY.md
+# Verify zero high/critical production dependency vulnerabilities
+npm audit --omit=dev --audit-level=high
 ```
 
----
+Docker-backed phased integration (`npm run exit-test:phase1`..`phase4`), chaos fault-injection (`npm run chaos`, documented in [`docs/CHAOS.md`](docs/CHAOS.md)), and staged load benchmarks (`npm run load-test`, documented in [`docs/PERF.md`](docs/PERF.md)) can also be run locally once Docker services are up.
 
 ---
 
-## Contributing
+## API Surface & Operator Console
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, test commands, and the provider adapter contract.
+### Core Endpoints
 
-## Security
+| Endpoint | Auth | Purpose |
+| --- | --- | --- |
+| `GET /health` | Public | Cached (`HEALTH_CACHE_MS=2000ms`) MongoDB, Redis, SSE status, and service version probe. |
+| `POST /ingest/:sourceSlug` | Adapter HMAC | Raw-body HMAC verification, depth/prototype sanitization, Mongo dedup insert, BullMQ enqueue. |
+| `GET /api/sources`, `POST`, `PATCH`, `DELETE` | Bearer Admin | Manage webhook sources with URL SSRF checks (secrets never exposed). |
+| `GET /api/events`, `GET /api/events/:id`, `GET /api/events/:id/raw-hash`, `POST /api/events/:id/requeue` | Bearer Admin | Filterable/escaped-search event metadata, integrity hashes, and manual dead/failed requeue. |
+| `GET /api/quarantine` | Bearer Admin | Aggregate quarantined events grouped by canonical `driftFingerprint`. |
+| `GET /api/proposals`, `GET /:id`, `PATCH /:id`, `POST /:id/approve`, `POST /:id/reject`, `POST /reanalyze` | Bearer Admin | Inspect value-free diffs, edit candidate schemas, replay quarantined events, approve/reject repairs. |
+| `GET /api/schemas`, `POST /api/schemas`, `GET /api/sse`, `GET /api/stats`, `GET /api/audit`, `POST /api/simulate` | Bearer Admin | Schema contract inspection, live ChangeStream SSE stream, aggregated stats, audit trail, simulator dispatch. |
 
-See [SECURITY.md](SECURITY.md) for vulnerability disclosure and scope boundaries.
+### Operator Console (`/demo`)
 
-## License
+Built with React 18, Vite 5, and React Router 7 across 9 views (`Overview`, `Live Feed`, `Status`, `Quarantine`, `Proposals`, `Sources`, `Schemas`, `Simulator`, and `Guided Demo`):
 
-[MIT](LICENSE) © 2026 Yuvaraj Murkunde
+- **Dummy Money Transfer Demo & Repair Inspector (`/demo`):** A split-screen interactive walkthrough dispatching synthetic `sim-payments` webhook presets (`none`, `add_currency`, `amount_string`, `remove_utr`, `all`) on the left while live-inspecting quarantined drift diffs, redacted Gemini AI / deterministic repair rationale, replay pass/fail counts, and one-click transactional approval + redelivery on the right.
+- Raw webhook payload values and signing secrets are redacted across all logs, SSE streams, and dashboard views (`zeroPayloadRedaction.test.jsx`).
+
+---
+
+## Cloud Deployment (`512 MB` Single-Container)
+
+Hookmend includes a unified single-process cloud entrypoint ([`start-cloud.js`](start-cloud.js)) that launches `@hookmend/api` and `@hookmend/worker` together in one Node.js container while sharing the MongoDB client pool and handling coordinated `SIGTERM`/`SIGINT` shutdown:
+
+- **Entrypoint:** `npm run start:cloud` (`node start-cloud.js`)
+- **Container & Blueprint:** Multi-stage non-root [`Dockerfile`](Dockerfile) (`node:20-alpine`, `CMD ["node", "start-cloud.js"]`) and [`render.yaml`](render.yaml) (`plan: free`, `healthCheckPath: /health`)
+- **Recommended Production Settings (`NODE_ENV=production`):**
+  - `ADMIN_API_TOKEN`: required, `>= 24` random characters (must not be `change-me`)
+  - `MONGODB_URI` & `REDIS_URL`: required (e.g., MongoDB Atlas M0 + Redis Cloud/Upstash)
+  - `MONGO_MAX_POOL_SIZE=5`: caps MongoDB driver sockets per container for `512 MB` RAM safety
+  - `ADMIN_RATE_LIMIT_MAX=120`: per-IP rate limit on `/api/*` endpoints
+  - `OUTGOING_SIGNING_SECRET`: enables outbound `x-hookmend-signature` HMAC headers on downstream deliveries
+
+---
+
+## Security, Contributing & License
+
+- **Security Policy & Vulnerability Disclosure:** See [SECURITY.md](SECURITY.md)
+- **Contributing & Adapter Contract:** See [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Architecture Deep Dive:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **License:** [MIT](LICENSE) © 2026 Yuvaraj Murkunde
+
+> [!NOTE]
+> Hookmend is an experimental open-source reference webhook gateway. It is **not** PCI-DSS certified or intended for handling real production payment credentials without independent security review.

@@ -18,6 +18,101 @@ import {
 } from '@hookmend/common';
 import { classifyDeliveryResponse, deliverEvent } from './delivery.js';
 
+function sanitizeErrMsg(err) {
+  const raw = err?.message ? String(err.message) : 'Unexpected processing error';
+  return raw.replace(/https?:\/\/[^\s]+/gi, '[redacted]').slice(0, 200);
+}
+
+/**
+ * Releases a claimed event back to "failed" after an unexpected post-claim error,
+ * only if the document is still in "processing" with the matching claimId.
+ */
+async function releaseClaimedEventOnError({ db, eventObjectId, eventId, claimId, err, nowFn, logger }) {
+  try {
+    const failedAt = nowFn();
+    await db.collection('events').updateOne(
+      { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
+      {
+        $set: {
+          status: EVENT_STATUS.FAILED,
+          lastError: {
+            code: err?.code || err?.cause?.code || err?.name || 'PROCESSOR_ERROR',
+            message: sanitizeErrMsg(err),
+            at: failedAt,
+          },
+          statusChangedAt: failedAt,
+          updatedAt: failedAt,
+        },
+      }
+    );
+  } catch (releaseErr) {
+    logger.error?.(
+      { eventId, claimId, err: releaseErr },
+      'Failed to release claimed event after unexpected error'
+    );
+  }
+}
+
+/**
+ * Marks a claimed event "dead" with expireAt and an audit_log entry when an
+ * UnrecoverableError is thrown, only if still "processing" with matching claimId.
+ */
+async function markClaimedEventDeadOnUnrecoverable({
+  db,
+  eventObjectId,
+  eventId,
+  claimId,
+  err,
+  nowFn,
+  config,
+  logger,
+}) {
+  try {
+    const deadAt = nowFn();
+    const ttlDays = config.EVENT_TTL_DAYS || 14;
+    const expireAt = new Date(deadAt.getTime() + ttlDays * 86400000);
+    const code = err?.code || 'UNRECOVERABLE_ERROR';
+    const message = sanitizeErrMsg(err);
+
+    const res = await db.collection('events').updateOne(
+      { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
+      {
+        $set: {
+          status: EVENT_STATUS.DEAD,
+          expireAt,
+          lastError: {
+            code,
+            message,
+            at: deadAt,
+          },
+          statusChangedAt: deadAt,
+          updatedAt: deadAt,
+        },
+      }
+    );
+
+    if (res?.modifiedCount > 0) {
+      await writeAuditLog(db, {
+        actor: 'worker:process-event',
+        action: 'event.dead',
+        entityType: 'event',
+        entityId: eventObjectId,
+        detail: {
+          reason: 'unrecoverable_error',
+          code,
+          message,
+        },
+        timestamp: deadAt,
+      });
+    }
+  } catch (deadErr) {
+    logger.error?.(
+      { eventId, claimId, err: deadErr },
+      'Failed to mark claimed event dead after UnrecoverableError'
+    );
+  }
+}
+
 export async function processEvent({ job, db, deps }) {
   const {
     fetch: fetchImpl,
@@ -92,7 +187,10 @@ export async function processEvent({ job, db, deps }) {
     return;
   }
 
-  // 2. Fetch source
+  let deliveryHandled = false;
+
+  try {
+    // 2. Fetch source
   const source = await db.collection('sources').findOne({ _id: event.sourceId });
   if (!source) {
     logger.error?.({ sourceId: event.sourceId }, 'Source not found for event');
@@ -155,6 +253,7 @@ export async function processEvent({ job, db, deps }) {
         { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
         { $set: quarantineSet }
       );
+      deliveryHandled = true;
 
       await writeAuditLog(db, {
         actor: 'worker:process-event',
@@ -257,6 +356,7 @@ export async function processEvent({ job, db, deps }) {
         },
       }
     );
+    deliveryHandled = true;
 
     await writeAuditLog(db, {
       actor: 'worker:process-event',
@@ -275,8 +375,9 @@ export async function processEvent({ job, db, deps }) {
 
   // Not delivered
   const isLastAttempt = currentAttempt >= maxAttempts;
-  let rawMsg = deliveryErr ? deliveryErr.message : `HTTP ${deliveryStatus}`;
-  let errorMsg = rawMsg.replace(/https?:\/\/[^\s]+/gi, '[redacted]').slice(0, 200);
+  let errorMsg = sanitizeErrMsg(
+    deliveryErr || { message: `HTTP ${deliveryStatus}` }
+  );
 
   if (deliveryErr?.code === 'DOWNSTREAM_BLOCKED') {
     errorMsg = 'Delivery blocked: downstream address is forbidden';
@@ -308,6 +409,7 @@ export async function processEvent({ job, db, deps }) {
         $inc: { deliveryAttempts: 1 },
       }
     );
+    deliveryHandled = true;
 
     logger.warn?.(
       { eventId: event.eventId, downstreamStatus: deliveryStatus, err: errorCode },
@@ -340,6 +442,7 @@ export async function processEvent({ job, db, deps }) {
       $inc: { deliveryAttempts: 1 },
     }
   );
+  deliveryHandled = true;
 
   const failureReason = isLastAttempt
     ? 'attempts_exhausted'
@@ -371,4 +474,31 @@ export async function processEvent({ job, db, deps }) {
   );
 
   throw new UnrecoverableError(failureMessage);
+  } catch (err) {
+    if (!deliveryHandled) {
+      if (err instanceof UnrecoverableError) {
+        await markClaimedEventDeadOnUnrecoverable({
+          db,
+          eventObjectId,
+          eventId: event.eventId,
+          claimId,
+          err,
+          nowFn,
+          config,
+          logger,
+        });
+      } else {
+        await releaseClaimedEventOnError({
+          db,
+          eventObjectId,
+          eventId: event.eventId,
+          claimId,
+          err,
+          nowFn,
+          logger,
+        });
+      }
+    }
+    throw err;
+  }
 }

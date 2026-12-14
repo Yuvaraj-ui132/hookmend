@@ -90,6 +90,8 @@ function mapAdapterError(error) {
       return new AppError('TIMESTAMP_STALE', 'Timestamp is outside the allowed tolerance window', 401);
     case 'EVENT_ID_MISSING':
       return new AppError('EVENT_ID_MISSING', 'Missing delivery ID header', 400);
+    case 'EVENT_ID_INVALID':
+      return new AppError('EVENT_ID_INVALID', 'Delivery ID must not contain "."', 400);
     default:
       return new AppError('INTERNAL_ERROR', 'Adapter verification failed', 500);
   }
@@ -182,32 +184,34 @@ export function createIngestRouter({ db, queue, config }) {
         // ── 8. Compute rawBodyHash and build header allow-list ──────────────
         const rawBodyHash = createHash('sha256').update(rawBody).digest('hex');
 
-        // Secondary replay protection: reject identical signed payloads under a new deliveryId within ±300s
-        const toleranceSec = parseInt(
-          config.TIMESTAMP_TOLERANCE_SECONDS ?? process.env.TIMESTAMP_TOLERANCE_SECONDS ?? '300',
-          10
-        );
-        const toleranceMs =
-          (Number.isFinite(toleranceSec) && toleranceSec > 0 ? toleranceSec : 300) * 1000;
-        const nowMs = Date.now();
-        const replayWindowStart = new Date(nowMs - toleranceMs);
-        const replayWindowEnd = new Date(nowMs + toleranceMs);
-
-        const existingReplay = await db.collection('events').findOne(
-          {
-            sourceId: source._id,
-            rawBodyHash,
-            eventId: { $ne: verification.eventId },
-            receivedAt: { $gte: replayWindowStart, $lte: replayWindowEnd },
-          },
-          { projection: { _id: 1 } }
-        );
-        if (existingReplay) {
-          throw new AppError(
-            'REPLAY_DETECTED',
-            'Identical payload already ingested within the active replay window',
-            409
+        // GitHub delivery IDs are not HMAC-signed, so deduplicate identical bodies across delivery IDs (covered while original event remains stored)
+        if (source.adapter === 'github') {
+          const existingByHash = await db.collection('events').findOne(
+            {
+              sourceId: source._id,
+              rawBodyHash,
+              eventId: { $ne: verification.eventId },
+            },
+            { projection: { _id: 1, eventId: 1 } }
           );
+          if (existingByHash) {
+            logger.warn(
+              {
+                sourceSlug,
+                sourceId: source._id,
+                eventId: verification.eventId,
+                existingEventId: existingByHash.eventId,
+                rawBodyHash,
+                requestId,
+              },
+              'Duplicate GitHub payload detected under different delivery ID; skipping store and enqueue'
+            );
+            return res.status(200).json({
+              ok: true,
+              eventId: verification.eventId,
+              deduplicated: true,
+            });
+          }
         }
 
         const safeHeaders = {};
@@ -231,6 +235,9 @@ export function createIngestRouter({ db, queue, config }) {
           deliveryAttempts: 0,
           receivedAt: now,
         };
+        if (source.adapter === 'github') {
+          eventDoc.bodyDedupKey = rawBodyHash;
+        }
 
         let insertedId;
         let deduplicated = false;
@@ -248,6 +255,18 @@ export function createIngestRouter({ db, queue, config }) {
               { projection: { _id: 1 } }
             );
             insertedId = existing?._id;
+            if (source.adapter === 'github' && !existing) {
+              logger.warn(
+                {
+                  sourceSlug,
+                  sourceId: source._id,
+                  eventId: verification.eventId,
+                  rawBodyHash,
+                  requestId,
+                },
+                'Duplicate GitHub payload detected under parallel delivery ID; skipping enqueue'
+              );
+            }
           } else {
             throw err;
           }

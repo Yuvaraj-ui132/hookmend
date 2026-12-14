@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient, ObjectId } from 'mongodb';
 import supertest from 'supertest';
@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { createApp } from '../../src/server.js';
 import { createQueue } from '../../src/queue/stub.js';
 import { connectDb } from '../../src/db/client.js';
+import logger from '../../src/logger.js';
 
 // ─── Test Setup ───────────────────────────────────────────────────────────────
 
@@ -270,10 +271,10 @@ describe('Bad signature', () => {
     expect(count).toBe(0);
   });
 
-  it('returns 409 REPLAY_DETECTED when identical payload hash is re-sent under a different deliveryId within ±300s window', async () => {
-    const firstId = `hash-replay-1-${Date.now()}`;
-    const secondId = `hash-replay-2-${Date.now()}`;
-    const body = JSON.stringify({ event: 'payment.created', orderId: 'hash-replay-001', amount: 500 });
+  it('generic: same body, two delivery IDs: both stored', async () => {
+    const firstId = `gen-repeat-1-${Date.now()}`;
+    const secondId = `gen-repeat-2-${Date.now()}`;
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'repeat-001', amount: 500 });
 
     const res1 = await request
       .post(`/ingest/${SIM_SOURCE_SLUG}`)
@@ -282,16 +283,20 @@ describe('Bad signature', () => {
     expect(res1.status).toBe(200);
     expect(res1.body.deduplicated).toBe(false);
 
-    // Even with a freshly signed different deliveryId inside the ±300s window, secondary body-hash check blocks replay
     const res2 = await request
       .post(`/ingest/${SIM_SOURCE_SLUG}`)
       .set(makeGenericHeaders(body, SECRET, { deliveryId: secondId }))
       .send(body);
-    expect(res2.status).toBe(409);
-    expect(res2.body.error).toBe('REPLAY_DETECTED');
+    expect(res2.status).toBe(200);
+    expect(res2.body.deduplicated).toBe(false);
 
-    const countSecond = await db.collection('events').countDocuments({ eventId: secondId });
-    expect(countSecond).toBe(0);
+    const doc1 = await db.collection('events').findOne({ eventId: firstId });
+    const doc2 = await db.collection('events').findOne({ eventId: secondId });
+    expect(doc1).not.toBeNull();
+    expect(doc2).not.toBeNull();
+    expect(doc1.bodyDedupKey).toBeUndefined();
+    expect(doc2.bodyDedupKey).toBeUndefined();
+    expect(queue.jobs.length).toBe(2);
   });
 });
 
@@ -558,5 +563,152 @@ describe('Payload depth & prototype pollution guards + global security headers',
     expect(ingestRes.headers['x-frame-options']).toBe('DENY');
     expect(ingestRes.headers['referrer-policy']).toBe('no-referrer');
     expect(ingestRes.headers['x-powered-by']).toBeUndefined();
+  });
+});
+
+// ─── Adapter-Specific Replay & Dedup Rules ────────────────────────────────────
+
+describe('Adapter-specific replay protection & body dedup', () => {
+  it('generic: delivery ID with "." gets 400', async () => {
+    const badDeliveryId = `bad.delivery.${Date.now()}`;
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'dot-id-1' });
+    const headers = makeGenericHeaders(body, SECRET, { deliveryId: badDeliveryId });
+
+    const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);
+    expect(res.status).toBe(400);
+
+    const stored = await db.collection('events').findOne({ eventId: badDeliveryId });
+    expect(stored).toBeNull();
+  });
+
+  it('github: captured body with a new ID, more than 300s later: not stored again', async () => {
+    const origId = `gh-orig-${Date.now()}`;
+    const replayId = `gh-replay-late-${Date.now()}`;
+    const body = JSON.stringify({ ref: 'refs/heads/main', head_commit: { id: `c-${Date.now()}` } });
+    const bodyHash = crypto.createHash('sha256').update(body).digest('hex');
+
+    const res1 = await request
+      .post(`/ingest/${GH_SOURCE_SLUG}`)
+      .set(makeGithubHeaders(body, SECRET, { deliveryId: origId }))
+      .send(body);
+    expect(res1.status).toBe(200);
+    expect(res1.body.deduplicated).toBe(false);
+
+    // Backdate stored event beyond the old 300s replay window
+    await db.collection('events').updateOne(
+      { sourceId: ghSourceId, eventId: origId },
+      { $set: { receivedAt: new Date(Date.now() - 400_000) } }
+    );
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const res2 = await request
+        .post(`/ingest/${GH_SOURCE_SLUG}`)
+        .set(makeGithubHeaders(body, SECRET, { deliveryId: replayId }))
+        .send(body);
+
+      expect(res2.status).toBe(200);
+      expect(res2.body.ok).toBe(true);
+      expect(res2.body.deduplicated).toBe(true);
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    const totalWithBody = await db.collection('events').countDocuments({
+      sourceId: ghSourceId,
+      rawBodyHash: bodyHash,
+    });
+    expect(totalWithBody).toBe(1);
+    expect(await db.collection('events').findOne({ eventId: replayId })).toBeNull();
+    expect(queue.jobs.length).toBe(1);
+  });
+
+  it('github: covers legacy events stored without bodyDedupKey via rawBodyHash lookup', async () => {
+    const legacyId = `gh-legacy-${Date.now()}`;
+    const newId = `gh-legacy-replay-${Date.now()}`;
+    const body = JSON.stringify({ ref: 'refs/heads/main', after: `legacy-${Date.now()}` });
+    const rawBodyHash = crypto.createHash('sha256').update(body).digest('hex');
+
+    await db.collection('events').insertOne({
+      sourceId: ghSourceId,
+      sourceSlug: GH_SOURCE_SLUG,
+      eventId: legacyId,
+      eventType: 'push',
+      status: 'delivered',
+      rawBodyHash,
+      payload: JSON.parse(body),
+      headers: {},
+      deliveryAttempts: 1,
+      receivedAt: new Date(Date.now() - 1_000_000),
+    });
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const res = await request
+        .post(`/ingest/${GH_SOURCE_SLUG}`)
+        .set(makeGithubHeaders(body, SECRET, { deliveryId: newId }))
+        .send(body);
+
+      expect(res.status).toBe(200);
+      expect(res.body.deduplicated).toBe(true);
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect(await db.collection('events').countDocuments({ sourceId: ghSourceId, rawBodyHash })).toBe(1);
+    expect(queue.jobs.length).toBe(0);
+  });
+
+  it('github: parallel requests with the same body: exactly one stored', async () => {
+    const body = JSON.stringify({ ref: 'refs/heads/main', after: `parallel-${Date.now()}` });
+    const rawBodyHash = crypto.createHash('sha256').update(body).digest('hex');
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    let results;
+    try {
+      const promises = Array.from({ length: 10 }, (_, idx) =>
+        request
+          .post(`/ingest/${GH_SOURCE_SLUG}`)
+          .set(makeGithubHeaders(body, SECRET, { deliveryId: `gh-par-${Date.now()}-${idx}` }))
+          .send(body)
+      );
+      results = await Promise.all(promises);
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect(results.every((r) => r.status === 200 && r.body.ok === true)).toBe(true);
+    const fresh = results.filter((r) => r.body.deduplicated === false);
+    const dups = results.filter((r) => r.body.deduplicated === true);
+    expect(fresh).toHaveLength(1);
+    expect(dups).toHaveLength(9);
+
+    const docs = await db.collection('events').find({ sourceId: ghSourceId, rawBodyHash }).toArray();
+    expect(docs).toHaveLength(1);
+    expect(docs[0].bodyDedupKey).toBe(rawBodyHash);
+    expect(queue.jobs).toHaveLength(1);
+  });
+
+  it('github: redelivery with the same ID still returns deduplicated: true', async () => {
+    const deliveryId = `gh-same-id-${Date.now()}`;
+    const body = JSON.stringify({ ref: 'refs/heads/main', after: `same-${Date.now()}` });
+
+    const res1 = await request
+      .post(`/ingest/${GH_SOURCE_SLUG}`)
+      .set(makeGithubHeaders(body, SECRET, { deliveryId }))
+      .send(body);
+    expect(res1.status).toBe(200);
+    expect(res1.body.deduplicated).toBe(false);
+
+    const res2 = await request
+      .post(`/ingest/${GH_SOURCE_SLUG}`)
+      .set(makeGithubHeaders(body, SECRET, { deliveryId }))
+      .send(body);
+    expect(res2.status).toBe(200);
+    expect(res2.body.deduplicated).toBe(true);
+    expect(await db.collection('events').countDocuments({ sourceId: ghSourceId, eventId: deliveryId })).toBe(1);
+    expect(queue.jobs).toHaveLength(1);
   });
 });

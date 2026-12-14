@@ -44,6 +44,14 @@ export async function createIndexes(db) {
   // ── events ───────────────────────────────────────────────────────────────
   const events = db.collection('events');
   await events.createIndex({ sourceId: 1, eventId: 1 }, { unique: true, background: true });
+  await events.createIndex(
+    { sourceId: 1, bodyDedupKey: 1 },
+    {
+      unique: true,
+      partialFilterExpression: { bodyDedupKey: { $type: 'string' } },
+      background: true,
+    }
+  );
   await events.createIndex({ sourceId: 1, rawBodyHash: 1, receivedAt: -1 }, { background: true });
   await events.createIndex({ status: 1, receivedAt: -1 }, { background: true });
   await events.createIndex({ driftFingerprint: 1 }, { background: true });

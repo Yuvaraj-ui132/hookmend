@@ -24,11 +24,11 @@ Please avoid posting sensitive exploit details or private email/phone contact in
 
 Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untrusted downstream target URLs configured by operators, and authenticated operator access on `/api/*`. The following controls are implemented and regression-tested:
 
-1. **Inbound Authentication & Replay Protection (`packages/api/src/adapters/`)**
+1. **Inbound Authentication & Replay Protection (`packages/api/src/adapters/`, `packages/api/src/routes/ingest.js`)**
    - Unparsed body bytes are captured via `express.raw()` before JSON parsing so signatures match the exact wire payload.
    - Dual adapters verify `HMAC-SHA256` digests with constant-time `crypto.timingSafeEqual`:
-     - `github`: `x-hub-signature-256` + `x-github-delivery` + `x-github-event`.
-     - `generic-hmac`: `x-gateway-signature` over `${timestamp}.${rawBody}`, `x-gateway-delivery-id`, and `x-gateway-timestamp` enforced within a symmetric `±TIMESTAMP_TOLERANCE_SECONDS` (`±300s` default) replay window.
+     - `generic-hmac`: signs `${timestamp}.${deliveryId}.${rawBody}` (`x-gateway-signature` over `x-gateway-timestamp`, `x-gateway-delivery-id`, and raw body bytes), rejects any `x-gateway-delivery-id` containing `.` (`400 EVENT_ID_INVALID`) so signed fields stay unambiguously delimited, and enforces a symmetric `±TIMESTAMP_TOLERANCE_SECONDS` (`±300s` default) replay window. Same-delivery-ID retries deduplicate via `{ sourceId, eventId }`, while distinct signed events with identical bodies are stored independently.
+     - `github`: verifies `x-hub-signature-256` over raw body bytes alongside `x-github-delivery` and `x-github-event`. Because GitHub does not sign `x-github-delivery` or include a signed timestamp, repeated `x-github-delivery` IDs deduplicate via `{ sourceId, eventId }`, and any identical `rawBodyHash` replayed under a different `x-github-delivery` ID is rejected as `200 { deduplicated: true }` (not stored or enqueued, with a warning logged) using both `rawBodyHash` lookup and a unique partial index on `{ sourceId, bodyDedupKey }`. This body-level replay protection for `github` lasts only while the original event document remains stored (before `EVENT_TTL_DAYS` TTL expiration removes terminal `delivered`/`dead` events).
    - Secret environment variable names and values are never echoed in error responses or logs.
 
 2. **Outbound Downstream Signing (`packages/worker/src/delivery.js`)**

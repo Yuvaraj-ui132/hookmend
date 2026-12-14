@@ -143,6 +143,43 @@ describe('Worker fail-closed startup & MongoClient pool cap', () => {
     }
   });
 
+  it('treats unset or misspelled NODE_ENV as production and requires explicit REDIS_URL', async () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevRedis = process.env.REDIS_URL;
+    delete process.env.REDIS_URL;
+    try {
+      const { startWorkerApp } = await import('../src/main.js');
+
+      delete process.env.NODE_ENV;
+      await expect(
+        startWorkerApp({
+          config: { MONGODB_URI: 'mongodb://localhost:27017/test' },
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        })
+      ).rejects.toThrow(/REDIS_URL/);
+
+      process.env.NODE_ENV = 'Development';
+      await expect(
+        startWorkerApp({
+          config: { MONGODB_URI: 'mongodb://localhost:27017/test' },
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        })
+      ).rejects.toThrow(/REDIS_URL/);
+
+      process.env.NODE_ENV = 'test';
+      await expect(
+        startWorkerApp({
+          config: { NODE_ENV: 'staging', MONGODB_URI: 'mongodb://localhost:27017/test' },
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        })
+      ).rejects.toThrow(/REDIS_URL/);
+    } finally {
+      if (prevEnv !== undefined) process.env.NODE_ENV = prevEnv;
+      else delete process.env.NODE_ENV;
+      if (prevRedis !== undefined) process.env.REDIS_URL = prevRedis;
+    }
+  });
+
   it('defaults MongoClient maxPoolSize to 5 in @hookmend/common connectDb', async () => {
     const ctorCalls = [];
     vi.doMock('mongodb', () => ({

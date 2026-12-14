@@ -494,5 +494,37 @@ describe('deliverEvent', () => {
       expect(fakeFetch).not.toHaveBeenCalled();
       expect(fakeLogger.warn).toHaveBeenCalled();
     });
+
+    it('treats unset or misspelled NODE_ENV as production when checking downstream SSRF', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+      const prevEnv = process.env.NODE_ENV;
+
+      try {
+        delete process.env.NODE_ENV;
+        await expect(
+          deliverEvent({
+            event,
+            source: { downstreamUrl: 'http://127.0.0.1/hook' },
+            fetch: fakeFetch,
+            config: { ALLOW_PRIVATE_DOWNSTREAM: false },
+          })
+        ).rejects.toMatchObject({ code: 'DOWNSTREAM_BLOCKED', retryable: false });
+
+        process.env.NODE_ENV = 'test';
+        await expect(
+          deliverEvent({
+            event,
+            source: { downstreamUrl: 'http://127.0.0.1/hook' },
+            fetch: fakeFetch,
+            config: { NODE_ENV: 'staging', ALLOW_PRIVATE_DOWNSTREAM: false },
+          })
+        ).rejects.toMatchObject({ code: 'DOWNSTREAM_BLOCKED', retryable: false });
+      } finally {
+        if (prevEnv !== undefined) process.env.NODE_ENV = prevEnv;
+        else delete process.env.NODE_ENV;
+      }
+
+      expect(fakeFetch).not.toHaveBeenCalled();
+    });
   });
 });

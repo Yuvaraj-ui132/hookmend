@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import getConfig from './config.js';
 import logger from './logger.js';
-import { connectDb, closeDb, createBullQueue, createSseWatcher } from '@hookmend/common';
+import { connectDb, closeDb, createBullQueue, createSseWatcher, normalizeNodeEnv } from '@hookmend/common';
 import { createApp } from './server.js';
 
 /**
@@ -18,6 +18,7 @@ import { createApp } from './server.js';
  */
 export async function startApiApp(overrides = {}) {
   const config = { ...getConfig(), ...overrides.config };
+  config.NODE_ENV = normalizeNodeEnv(config.NODE_ENV);
   const ownsDb = !overrides.db;
   const mongoClient = ownsDb
     ? await connectDb(config.MONGODB_URI, { maxPoolSize: config.MONGO_MAX_POOL_SIZE })

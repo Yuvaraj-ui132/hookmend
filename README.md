@@ -124,7 +124,7 @@ npm run dev --workspace=packages/dashboard
 node packages/simulator/src/receiver.js
 ```
 
-Open [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_TOKEN` from `.env` (default in `.env.example`: `change-me`).
+Open [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_TOKEN` from `.env` (no code default — startup fails if unset; `.env.example` sets `NODE_ENV=development` and `ADMIN_API_TOKEN=change-me` for local dev).
 
 ### 3. Verify Test Suite, Build & Audit Gate
 
@@ -172,8 +172,9 @@ Hookmend includes a unified single-process cloud entrypoint ([`start-cloud.js`](
 
 - **Entrypoint:** `npm run start:cloud` (`node start-cloud.js`)
 - **Container & Blueprint:** Multi-stage non-root [`Dockerfile`](Dockerfile) (`node:20-alpine`, `CMD ["node", "start-cloud.js"]`) and [`render.yaml`](render.yaml) (`plan: free`, `healthCheckPath: /health`)
-- **Recommended Production Settings (`NODE_ENV=production`):**
-  - `ADMIN_API_TOKEN`: required, `>= 24` random characters (must not be `change-me`)
+- **Fail-Closed Production Settings (`NODE_ENV` unset, `production`, or anything other than `development`/`test`):**
+  - `ADMIN_API_TOKEN`: required in all modes (no default); must be `>= 24` random characters and not `change-me` in production
+  - Source webhook secrets (`process.env[source.secretEnvVar]`): `change-me` is treated as unconfigured (`500`) in production
   - `MONGODB_URI` & `REDIS_URL`: required (e.g., MongoDB Atlas M0 + Redis Cloud/Upstash)
   - `MONGO_MAX_POOL_SIZE=5`: caps MongoDB driver sockets per container for `512 MB` RAM safety
   - `ADMIN_RATE_LIMIT_MAX=120`: per-IP rate limit on `/api/*` endpoints

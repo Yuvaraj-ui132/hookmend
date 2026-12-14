@@ -16,6 +16,7 @@
 
 import { Router } from 'express';
 import { createHash } from 'node:crypto';
+import { normalizeNodeEnv } from '@hookmend/common';
 import { rawBodyMiddleware } from '../middleware/rawBody.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -133,7 +134,12 @@ export function createIngestRouter({ db, queue, config }) {
 
         // ── 4. Lookup secret ────────────────────────────────────────────────
         const secret = process.env[source.secretEnvVar];
-        if (!secret) {
+        const rawNodeEnv =
+          config && Object.prototype.hasOwnProperty.call(config, 'NODE_ENV')
+            ? config.NODE_ENV
+            : process.env.NODE_ENV;
+        const isProduction = normalizeNodeEnv(rawNodeEnv) === 'production';
+        if (!secret || (isProduction && secret === 'change-me')) {
           // Log only sourceSlug, never the env var name or value
           logger.error({ sourceSlug, requestId }, 'Secret env var not configured for source');
           throw new AppError('INTERNAL_ERROR', 'An unexpected error occurred', 500);

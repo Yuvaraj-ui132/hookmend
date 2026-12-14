@@ -5,7 +5,7 @@
   "type": "module",
   "main": "src/server.js",
   "scripts": {
-    "dev": "node --watch src/main.js",
+    "dev": "node --import ../common/src/dev-env.js --watch src/main.js",
     "start": "node src/main.js",
     "test": "vitest run",
     "test:watch": "vitest"

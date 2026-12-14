@@ -82,6 +82,13 @@ describe('validateDownstreamUrl', () => {
     expect(validateDownstreamUrl('http://192.168.1.1/hook', { NODE_ENV: 'development' })).toBeNull();
   });
 
+  it('treats unset or misspelled NODE_ENV as production and rejects localhost/private URLs', () => {
+    expect(validateDownstreamUrl('http://localhost/hook', {})).not.toBeNull();
+    expect(validateDownstreamUrl('http://127.0.0.1/hook', { NODE_ENV: 'staging' })).not.toBeNull();
+    expect(validateDownstreamUrl('http://192.168.1.1/hook', { NODE_ENV: 'Development' })).not.toBeNull();
+    expect(validateDownstreamUrl('http://localhost/hook', { NODE_ENV: 'test' })).toBeNull();
+  });
+
   // ── Invalid URL ────────────────────────────────────────────────────────────
   it('rejects invalid URL string', () => {
     expect(validateDownstreamUrl('not-a-url', {})).not.toBeNull();

@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import Ajv from 'ajv';
+import { createAjv } from './ajv.js';
 
 const MAX_VALIDATOR_CACHE_SIZE = 500;
 
@@ -47,10 +47,7 @@ export function validatePayload(schemaDoc, payload) {
 
   let validateFn = validatorCache.get(cacheKey);
   if (!validateFn) {
-    const ajv = new Ajv({
-      allErrors: true,
-      strict: false,
-    });
+    const ajv = createAjv();
     validateFn = ajv.compile(schemaToCompile);
     if (validatorCache.size >= MAX_VALIDATOR_CACHE_SIZE) {
       validatorCache.clear();

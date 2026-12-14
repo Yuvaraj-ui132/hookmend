@@ -247,6 +247,33 @@ describe('PATCH /api/proposals/:id', () => {
     expect(res.body.error).toBe('INVALID_SCHEMA');
   });
 
+  it('rejects lookahead pattern and patternProperties unsupported by re2js with 400 INVALID_SCHEMA', async () => {
+    const proposalId = await seedProposal(sourceId);
+    const res1 = await request(app)
+      .patch(`/api/proposals/${proposalId}`)
+      .set(AUTH)
+      .send({
+        proposedSchema: {
+          type: 'object',
+          properties: { code: { type: 'string', pattern: '^(?=a)a$' } },
+        },
+      });
+    expect(res1.status).toBe(400);
+    expect(res1.body.error).toBe('INVALID_SCHEMA');
+
+    const res2 = await request(app)
+      .patch(`/api/proposals/${proposalId}`)
+      .set(AUTH)
+      .send({
+        proposedSchema: {
+          type: 'object',
+          patternProperties: { '^(?!bad)': { type: 'string' } },
+        },
+      });
+    expect(res2.status).toBe(400);
+    expect(res2.body.error).toBe('INVALID_SCHEMA');
+  });
+
   it('accepts valid schema, sets editedByHuman true, recomputes replay', async () => {
     await seedQuarantinedEvents(sourceId, 3);
     const proposalId = await seedProposal(sourceId);

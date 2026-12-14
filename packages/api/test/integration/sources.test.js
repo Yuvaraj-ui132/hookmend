@@ -342,6 +342,31 @@ describe('POST /api/schemas', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('INVALID_SCHEMA');
   });
+
+  it('returns 400 INVALID_SCHEMA when schema uses lookahead pattern or patternProperties unsupported by re2js', async () => {
+    const sourceId = await createSource();
+    const res1 = await request(app)
+      .post('/api/schemas')
+      .set(AUTH)
+      .send({
+        sourceId,
+        eventType: 'payment.lookahead',
+        schema: { type: 'object', properties: { code: { type: 'string', pattern: '^(?=a)a$' } } },
+      });
+    expect(res1.status).toBe(400);
+    expect(res1.body.error).toBe('INVALID_SCHEMA');
+
+    const res2 = await request(app)
+      .post('/api/schemas')
+      .set(AUTH)
+      .send({
+        sourceId,
+        eventType: 'payment.patprops_lookahead',
+        schema: { type: 'object', patternProperties: { '^(?!bad)': { type: 'string' } } },
+      });
+    expect(res2.status).toBe(400);
+    expect(res2.body.error).toBe('INVALID_SCHEMA');
+  });
 });
 
 describe('GET /api/events/:id/raw-hash', () => {

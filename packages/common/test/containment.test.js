@@ -132,4 +132,42 @@ describe('validateAiOutput', () => {
     const result = validateAiOutput(bad, [], 102400);
     expect(result.ok).toBe(false);
   });
+
+  it('rejects AI output containing unsupported regex patterns (lookahead, backreference, patternProperties)', () => {
+    const lookaheadOut = {
+      ...VALID_AI_OUTPUT,
+      proposedSchemaJson: JSON.stringify({
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        properties: {
+          code: { type: 'string', pattern: '^(?=a)a$' },
+        },
+      }),
+    };
+    expect(validateAiOutput(lookaheadOut, [], 102400).ok).toBe(false);
+
+    const backrefOut = {
+      ...VALID_AI_OUTPUT,
+      proposedSchemaJson: JSON.stringify({
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        properties: {
+          code: { type: 'string', pattern: '^(a+)\\1$' },
+        },
+      }),
+    };
+    expect(validateAiOutput(backrefOut, [], 102400).ok).toBe(false);
+
+    const patPropsOut = {
+      ...VALID_AI_OUTPUT,
+      proposedSchemaJson: JSON.stringify({
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        patternProperties: {
+          '^(?!bad)': { type: 'string' },
+        },
+      }),
+    };
+    expect(validateAiOutput(patPropsOut, [], 102400).ok).toBe(false);
+  });
 });

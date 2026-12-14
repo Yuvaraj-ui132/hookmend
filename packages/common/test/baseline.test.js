@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { buildBaselineSchema, buildBreakingChanges } from '../src/baseline.js';
-import Ajv from 'ajv';
+import { createAjv } from '../src/ajv.js';
 
 const BASE_SCHEMA = {
   $schema: 'http://json-schema.org/draft-07/schema#',
@@ -123,7 +123,7 @@ describe('buildBaselineSchema', () => {
       typeChanged: [{ path: '/amount', from: 'number', to: 'string' }],
     };
     const { schema } = buildBaselineSchema(BASE_SCHEMA, diff);
-    const ajv = new Ajv({ allErrors: true, strict: false });
+    const ajv = createAjv();
     const validate = ajv.compile(schema);
     // Original shape: amount is number, utr present, no currency
     const originalPayload = { event: 'payment.created', orderId: 'ord1', amount: 100.5, utr: 'UTR123' };

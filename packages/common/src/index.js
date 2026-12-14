@@ -5,6 +5,7 @@ export { writeAuditLog } from './audit.js';
 export { computeStructuralDiff } from './diff.js';
 export { computeFingerprint } from './fingerprint.js';
 export { validatePayload } from './validate.js';
+export { createAjv, compileRe2RegExp } from './ajv.js';
 export { createBullQueue } from './queue/index.js';
 export { buildBaselineSchema, buildBreakingChanges } from './baseline.js';
 export { replayEvents } from './replay.js';

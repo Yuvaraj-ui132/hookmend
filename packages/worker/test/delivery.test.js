@@ -526,5 +526,58 @@ describe('deliverEvent', () => {
 
       expect(fakeFetch).not.toHaveBeenCalled();
     });
+
+    it('rejects hostnames resolving to NAT64, 6to4, IPv4-translated, Teredo, or special private ranges at delivery', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      for (const blockedIp of [
+        '64:ff9b::a9fe:a9fe',
+        '64:ff9b::7f00:1',
+        '2002:7f00:1::',
+        '::ffff:0:a9fe:a9fe',
+        '198.18.0.1',
+        '192.0.0.1',
+        '64:ff9b:1::1',
+        'fec0::1',
+        '2001::1',
+      ]) {
+        const fakeLookup = (_hostname, _opts, cb) => {
+          cb(null, [{ address: blockedIp, family: blockedIp.includes(':') ? 6 : 4 }]);
+        };
+
+        await expect(
+          deliverEvent({
+            event,
+            source: { downstreamUrl: 'https://hooks.example.com/receive' },
+            fetch: fakeFetch,
+            lookup: fakeLookup,
+            config: { NODE_ENV: 'production' },
+          })
+        ).rejects.toMatchObject({ code: 'DOWNSTREAM_BLOCKED', retryable: false });
+      }
+
+      expect(fakeFetch).not.toHaveBeenCalled();
+    });
+
+    it('allows hostnames resolving to NAT64 or 6to4 public IPv4 such as 8.8.8.8 at delivery', async () => {
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      for (const publicIp of ['64:ff9b::808:808', '2002:0808:0808::']) {
+        const fakeLookup = (_hostname, _opts, cb) => {
+          cb(null, [{ address: publicIp, family: 6 }]);
+        };
+
+        const res = await deliverEvent({
+          event,
+          source: { downstreamUrl: 'https://hooks.example.com/receive' },
+          fetch: fakeFetch,
+          lookup: fakeLookup,
+          config: { NODE_ENV: 'production' },
+        });
+        expect(res.status).toBe(200);
+      }
+
+      expect(fakeFetch).toHaveBeenCalledTimes(2);
+    });
   });
 });

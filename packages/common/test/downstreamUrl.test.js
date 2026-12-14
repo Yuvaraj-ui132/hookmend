@@ -184,4 +184,58 @@ describe('isBlockedAddress', () => {
     expect(isBlockedAddress('127.0.0.1', { production: true, allowPrivate: true })).toBe(false);
     expect(isBlockedAddress('10.0.0.1', { production: true, allowPrivate: true })).toBe(false);
   });
+
+  it('blocks NAT64, 6to4, IPv4-translated, Teredo, and special-use private IPv4/IPv6 ranges in production', () => {
+    // Specific bypass addresses from bug report
+    for (const addr of [
+      '64:ff9b::a9fe:a9fe',
+      '64:ff9b::7f00:1',
+      '2002:7f00:1::',
+      '::ffff:0:a9fe:a9fe',
+      '198.18.0.1',
+    ]) {
+      expect(isBlockedAddress(addr, { production: true })).toBe(true);
+      expect(validateDownstreamUrl(`http://${addr.includes(':') ? `[${addr}]` : addr}/hook`, { NODE_ENV: 'production' })).not.toBeNull();
+    }
+
+    // Embedded IMDS / non-routable inside NAT64 / 6to4 / IPv4-translated stay ALWAYS blocked even with allowPrivate
+    for (const alwaysBlocked of [
+      '64:ff9b::a9fe:a9fe',
+      '2002:a9fe:a9fe::',
+      '::ffff:0:a9fe:a9fe',
+      '2001::1',
+      '2001:0:4136:e378::1',
+    ]) {
+      expect(isBlockedAddress(alwaysBlocked, { production: true, allowPrivate: true })).toBe(true);
+      expect(isBlockedAddress(alwaysBlocked, { production: false, allowPrivate: true })).toBe(true);
+    }
+
+    // Embedded private or private-use transitions blocked in production, allowed when allowPrivate/non-production
+    for (const privAddr of [
+      '64:ff9b::7f00:1',
+      '2002:7f00:1::',
+      '::ffff:0:7f00:1',
+      '198.18.0.1',
+      '198.19.255.254',
+      '192.0.0.1',
+      '64:ff9b:1::1',
+      'fec0::1',
+    ]) {
+      expect(isBlockedAddress(privAddr, { production: true })).toBe(true);
+      expect(isBlockedAddress(privAddr, { production: true, allowPrivate: true })).toBe(false);
+      expect(isBlockedAddress(privAddr, { production: false })).toBe(false);
+    }
+  });
+
+  it('allows NAT64, 6to4, and IPv4-translated forms of public addresses such as 8.8.8.8 in production', () => {
+    for (const pubTransition of [
+      '64:ff9b::808:808',
+      '64:ff9b::8.8.8.8',
+      '2002:0808:0808::',
+      '::ffff:0:808:808',
+    ]) {
+      expect(isBlockedAddress(pubTransition, { production: true })).toBe(false);
+      expect(validateDownstreamUrl(`http://[${pubTransition}]/hook`, { NODE_ENV: 'production' })).toBeNull();
+    }
+  });
 });

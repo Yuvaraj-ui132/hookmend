@@ -569,13 +569,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         throw new AppError('INVALID_STATE', 'A proposal is already pending review for this drift', 409);
       }
 
-      const count = await db.collection('proposals').countDocuments({
-        sourceId: { $in: [sId, sourceId] },
-        eventType,
-        driftFingerprint,
-      });
-
-      const jobId = `drift_${driftFingerprint}_a${count}`;
+      const jobId = `drift_${driftFingerprint}_m_${randomUUID()}`;
 
       if (queue) {
         await queue.enqueue(

@@ -13,6 +13,165 @@ import {
   validateAiOutput,
 } from '@hookmend/common';
 
+const UNCHANGED_RULE_KEYS = [
+  'pattern',
+  'format',
+  'minimum',
+  'exclusiveMinimum',
+  'maximum',
+  'exclusiveMaximum',
+  'minLength',
+  'maxLength',
+  'minItems',
+  'maxItems',
+  'minProperties',
+  'maxProperties',
+];
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function deepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => deepEqual(v, b[i]));
+  }
+  if (typeof a === 'object') {
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepEqual(a[k], b[k]));
+  }
+  return false;
+}
+
+function hasDollarRef(node) {
+  if (Array.isArray(node)) {
+    return node.some(hasDollarRef);
+  }
+  if (!isPlainObject(node)) {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(node, '$ref')) {
+    return true;
+  }
+  return Object.values(node).some(hasDollarRef);
+}
+
+function normalizeTypeSet(typeVal) {
+  if (typeVal === undefined) return null;
+  if (typeof typeVal === 'string') return new Set([typeVal]);
+  if (Array.isArray(typeVal)) return new Set(typeVal);
+  return null;
+}
+
+function isTypeNarrowerOrEqual(baseType, candType) {
+  const baseSet = normalizeTypeSet(baseType);
+  if (!baseSet) return true;
+  const candSet = normalizeTypeSet(candType);
+  if (!candSet || candSet.size === 0) return false;
+
+  for (const t of candSet) {
+    if (baseSet.has(t)) continue;
+    if (t === 'integer' && baseSet.has('number')) continue;
+    return false;
+  }
+  return true;
+}
+
+function checkNodeNotWeaker(base, cand) {
+  if (!isPlainObject(cand)) return false;
+
+  if (!isTypeNarrowerOrEqual(base.type, cand.type)) {
+    return false;
+  }
+
+  if (Array.isArray(base.required) && base.required.length > 0) {
+    if (!Array.isArray(cand.required)) return false;
+    const candReq = new Set(cand.required);
+    for (const reqKey of base.required) {
+      if (!candReq.has(reqKey)) return false;
+    }
+  }
+
+  if (base.additionalProperties === false) {
+    if (cand.additionalProperties !== false) return false;
+  } else if (isPlainObject(base.additionalProperties)) {
+    if (cand.additionalProperties !== false) {
+      if (!isPlainObject(cand.additionalProperties)) return false;
+      if (!checkNodeNotWeaker(base.additionalProperties, cand.additionalProperties)) return false;
+    }
+  }
+
+  if (base.enum !== undefined && !deepEqual(base.enum, cand.enum)) {
+    return false;
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(base, 'const') &&
+    (!Object.prototype.hasOwnProperty.call(cand, 'const') || !deepEqual(base.const, cand.const))
+  ) {
+    return false;
+  }
+
+  for (const key of UNCHANGED_RULE_KEYS) {
+    if (base[key] !== undefined && cand[key] !== base[key]) {
+      return false;
+    }
+  }
+
+  if (isPlainObject(base.properties)) {
+    if (!isPlainObject(cand.properties)) return false;
+    for (const [propKey, baseProp] of Object.entries(base.properties)) {
+      if (!isPlainObject(baseProp)) continue;
+      if (!checkNodeNotWeaker(baseProp, cand.properties[propKey])) {
+        return false;
+      }
+    }
+  }
+
+  if (Array.isArray(base.items)) {
+    if (!Array.isArray(cand.items) || cand.items.length < base.items.length) return false;
+    for (let i = 0; i < base.items.length; i++) {
+      if (isPlainObject(base.items[i]) && !checkNodeNotWeaker(base.items[i], cand.items[i])) {
+        return false;
+      }
+    }
+    if (base.additionalItems === false && cand.additionalItems !== false) {
+      return false;
+    }
+  } else if (isPlainObject(base.items)) {
+    if (!isPlainObject(cand.items)) return false;
+    if (!checkNodeNotWeaker(base.items, cand.items)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Verifies an AI-proposed schema is at least as strict as the baseline schema.
+ * Rejects `$ref` anywhere in the candidate schema and enforces non-weakening
+ * invariants recursively across `properties` and `items`.
+ *
+ * @param {object | null | undefined} baseline
+ * @param {object} candidate
+ * @returns {boolean}
+ */
+export function isAiSchemaAtLeastAsStrict(baseline, candidate) {
+  if (!isPlainObject(candidate) || hasDollarRef(candidate)) {
+    return false;
+  }
+  if (!isPlainObject(baseline)) {
+    return true;
+  }
+  return checkNodeNotWeaker(baseline, candidate);
+}
+
 /**
  * Analyzes schema drift for quarantined events, generates proposal, and performs replay.
  *
@@ -208,25 +367,30 @@ export async function analyzeDrift({ job, db, deps }) {
           aiUsed = false;
         } else {
           const aiSchema = JSON.parse(aiOutput.proposedSchemaJson);
-          const aiReplay = await replayEvents({
-            db,
-            sourceId,
-            eventType,
-            driftFingerprint,
-            schema: aiSchema,
-            max: config.REPLAY_MAX_EVENTS || 1000,
-          });
-
-          if (aiReplay.passed >= baselineReplay.passed) {
-            aiUsed = true;
-            proposedSchema = aiSchema;
-            replayResult = aiReplay;
-            rationale = aiOutput.rationale;
-            fieldMappings = aiOutput.fieldMappings;
-            confidence = aiOutput.confidence;
-          } else {
+          if (!isAiSchemaAtLeastAsStrict(baselineSchema || activeSchema?.schema, aiSchema)) {
             aiUsed = false;
-            aiFailureReason = 'AI_REPLAY_WORSE_THAN_BASELINE';
+            aiFailureReason = 'AI_SCHEMA_WEAKER_THAN_BASELINE';
+          } else {
+            const aiReplay = await replayEvents({
+              db,
+              sourceId,
+              eventType,
+              driftFingerprint,
+              schema: aiSchema,
+              max: config.REPLAY_MAX_EVENTS || 1000,
+            });
+
+            if (aiReplay.passed >= baselineReplay.passed) {
+              aiUsed = true;
+              proposedSchema = aiSchema;
+              replayResult = aiReplay;
+              rationale = aiOutput.rationale;
+              fieldMappings = aiOutput.fieldMappings;
+              confidence = aiOutput.confidence;
+            } else {
+              aiUsed = false;
+              aiFailureReason = 'AI_REPLAY_WORSE_THAN_BASELINE';
+            }
           }
         }
       } catch (err) {

@@ -413,3 +413,203 @@ describe('analyzeDrift', () => {
     }
   });
 });
+
+describe('analyzeDrift AI schema strength guard against baseline', () => {
+  const SCHEMA_WITH_RULES = {
+    _id: 'schema_strict_1',
+    version: 1,
+    active: true,
+    schema: {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      required: ['event', 'orderId', 'status'],
+      properties: {
+        event: { type: 'string', const: 'payment.created' },
+        orderId: { type: 'string', pattern: '^ord_[0-9]+$', minLength: 5, maxLength: 32 },
+        status: { type: 'string', enum: ['paid', 'pending'] },
+        amount: { type: 'number', minimum: 0, maximum: 100000 },
+        meta: {
+          type: 'object',
+          required: ['region'],
+          properties: {
+            region: { type: 'string', format: 'alpha' },
+          },
+          additionalProperties: false,
+        },
+        tags: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 10,
+          items: { type: 'string' },
+        },
+      },
+      additionalProperties: false,
+    },
+  };
+
+  function makeBaselineMatchingEvent() {
+    return makeQuarantinedEvent({
+      payload: {
+        event: 'payment.created',
+        orderId: 'ord_12345',
+        status: 'paid',
+        amount: '150.00', // causes typeChanged ['number', 'string'] -> baseline has type: ['number', 'string']
+        currency: 'INR', // causes added field
+        meta: { region: 'in' },
+        tags: ['fast'],
+      },
+    });
+  }
+
+  function makeExpectedBaseline() {
+    // Result of buildBaselineSchema(SCHEMA_WITH_RULES.schema, diff(amount: number->string, added: /currency))
+    return {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      required: ['event', 'orderId', 'status'],
+      properties: {
+        event: { type: 'string', const: 'payment.created' },
+        orderId: { type: 'string', pattern: '^ord_[0-9]+$', minLength: 5, maxLength: 32 },
+        status: { type: 'string', enum: ['paid', 'pending'] },
+        amount: { type: ['number', 'string'], minimum: 0, maximum: 100000 },
+        currency: { type: 'string' },
+        meta: {
+          type: 'object',
+          required: ['region'],
+          properties: {
+            region: { type: 'string', format: 'alpha' },
+          },
+          additionalProperties: false,
+        },
+        tags: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 10,
+          items: { type: 'string' },
+        },
+      },
+      additionalProperties: false,
+    };
+  }
+
+  async function runWithAiSchema(aiSchema) {
+    const db = makeDb({
+      events: [makeBaselineMatchingEvent()],
+      schema: SCHEMA_WITH_RULES,
+    });
+    const fakeAiClient = {
+      generate: vi.fn(async () => ({
+        proposedSchemaJson: JSON.stringify(aiSchema),
+        fieldMappings: [],
+        confidence: 0.9,
+        rationale: 'AI candidate schema.',
+      })),
+    };
+    await analyzeDrift({
+      job: makeJob(),
+      db,
+      deps: {
+        queue: makeQueue(),
+        aiClient: fakeAiClient,
+        now: () => new Date(),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        config: { ENABLE_AI: true, GEMINI_RPD_LIMIT: 100 },
+      },
+    });
+    return db._proposals[0];
+  }
+
+  it('rejects {} AI schema and falls back to baseline with AI_SCHEMA_WEAKER_THAN_BASELINE', async () => {
+    const proposal = await runWithAiSchema({});
+    expect(proposal.aiUsed).toBe(false);
+    expect(proposal.aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+    expect(proposal.proposedSchema).toEqual(proposal.baselineSchema);
+  });
+
+  it('rejects AI schema with a dropped required field (top-level or nested)', async () => {
+    const droppedTop = makeExpectedBaseline();
+    droppedTop.required = ['event', 'orderId']; // dropped 'status'
+    const p1 = await runWithAiSchema(droppedTop);
+    expect(p1.aiUsed).toBe(false);
+    expect(p1.aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const droppedNested = makeExpectedBaseline();
+    droppedNested.properties.meta.required = []; // dropped 'region'
+    const p2 = await runWithAiSchema(droppedNested);
+    expect(p2.aiUsed).toBe(false);
+    expect(p2.aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+  });
+
+  it('rejects AI schema with a widened type (top-level property or nested items)', async () => {
+    const widened = makeExpectedBaseline();
+    widened.properties.amount.type = ['number', 'string', 'boolean'];
+    const p1 = await runWithAiSchema(widened);
+    expect(p1.aiUsed).toBe(false);
+    expect(p1.aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const widenedItems = makeExpectedBaseline();
+    widenedItems.properties.tags.items = { type: ['string', 'number'] };
+    const p2 = await runWithAiSchema(widenedItems);
+    expect(p2.aiUsed).toBe(false);
+    expect(p2.aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+  });
+
+  it('rejects AI schema that loosens additionalProperties: false', async () => {
+    const loosenedTop = makeExpectedBaseline();
+    loosenedTop.additionalProperties = true;
+    const p1 = await runWithAiSchema(loosenedTop);
+    expect(p1.aiUsed).toBe(false);
+    expect(p1.aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const omittedNested = makeExpectedBaseline();
+    delete omittedNested.properties.meta.additionalProperties;
+    const p2 = await runWithAiSchema(omittedNested);
+    expect(p2.aiUsed).toBe(false);
+    expect(p2.aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+  });
+
+  it('rejects AI schema that removes enum, const, pattern, format, min/max, or contains $ref', async () => {
+    const noEnum = makeExpectedBaseline();
+    delete noEnum.properties.status.enum;
+    expect((await runWithAiSchema(noEnum)).aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const noConst = makeExpectedBaseline();
+    delete noConst.properties.event.const;
+    expect((await runWithAiSchema(noConst)).aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const noPattern = makeExpectedBaseline();
+    delete noPattern.properties.orderId.pattern;
+    expect((await runWithAiSchema(noPattern)).aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const noFormat = makeExpectedBaseline();
+    delete noFormat.properties.meta.properties.region.format;
+    expect((await runWithAiSchema(noFormat)).aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const noMin = makeExpectedBaseline();
+    delete noMin.properties.amount.minimum;
+    expect((await runWithAiSchema(noMin)).aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+
+    const withRef = makeExpectedBaseline();
+    withRef.properties.extra = { $ref: '#/definitions/foo' };
+    withRef.definitions = { foo: { type: 'string' } };
+    expect((await runWithAiSchema(withRef)).aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
+  });
+
+  it('accepts an equal or stricter AI schema', async () => {
+    const equalSchema = makeExpectedBaseline();
+    const pEqual = await runWithAiSchema(equalSchema);
+    expect(pEqual.aiUsed).toBe(true);
+    expect(pEqual.aiFailureReason).toBeUndefined();
+    expect(pEqual.proposedSchema).toEqual(equalSchema);
+
+    // Stricter: narrows amount from ['number', 'string'] to 'string', adds 'currency' to required & enum
+    const stricter = makeExpectedBaseline();
+    stricter.properties.amount.type = 'string';
+    stricter.required = ['event', 'orderId', 'status', 'currency'];
+    stricter.properties.currency = { type: 'string', enum: ['INR', 'USD'] };
+    const pStrict = await runWithAiSchema(stricter);
+    expect(pStrict.aiUsed).toBe(true);
+    expect(pStrict.aiFailureReason).toBeUndefined();
+    expect(pStrict.proposedSchema).toEqual(stricter);
+  });
+});

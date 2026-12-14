@@ -820,3 +820,221 @@ describe('Placeholder "change-me" webhook secret handling', () => {
     expect(res.body.eventId).toBe(deliveryId);
   });
 });
+
+// ─── Rate limits, trust proxy, IPv6 /64, and identifier bounds ────────────────
+
+describe('Ingest rate limits, trust proxy, IPv6 /64, and identifier bounds', () => {
+  function makeRateLimitApp(overrides = {}) {
+    return supertest(
+      createApp({
+        db,
+        queue,
+        config: {
+          PORT: 0,
+          NODE_ENV: 'test',
+          MONGODB_URI: process.env.MONGODB_URI,
+          ADMIN_API_TOKEN: 'test-rate-limit-admin-token-24chars',
+          MAX_BODY_SIZE: 524288,
+          TIMESTAMP_TOLERANCE_SECONDS: 300,
+          INGEST_RATE_LIMIT_MAX: 1000,
+          INGEST_RATE_LIMIT_WINDOW_MS: 60000,
+          EVENT_TTL_DAYS: 14,
+          LOG_LEVEL: 'silent',
+          VERSION: '0.4.0',
+          ...overrides,
+        },
+      })
+    );
+  }
+
+  it('rotating slugs from one IP gets 429 after INGEST_IP_RATE_LIMIT_MAX (default 5x per-source)', async () => {
+    const client = makeRateLimitApp({ INGEST_RATE_LIMIT_MAX: 1 }); // default IP max = 5
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'slug-rot' });
+
+    for (let i = 0; i < 5; i++) {
+      const res = await client
+        .post(`/ingest/nonexistent-slug-${i}`)
+        .set('content-type', 'application/json')
+        .send(body);
+      expect(res.status).toBe(404);
+    }
+
+    const dbSpy = vi.spyOn(db, 'collection');
+    const blocked = await client
+      .post('/ingest/nonexistent-slug-5')
+      .set('content-type', 'application/json')
+      .send(body);
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error).toBe('RATE_LIMITED');
+    expect(dbSpy).not.toHaveBeenCalled();
+    dbSpy.mockRestore();
+  });
+
+  it('faked X-Forwarded-For does not change the limit key when TRUST_PROXY_HOPS is 0', async () => {
+    const client = makeRateLimitApp({
+      INGEST_RATE_LIMIT_MAX: 2,
+      INGEST_IP_RATE_LIMIT_MAX: 100,
+      TRUST_PROXY_HOPS: 0,
+    });
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'xff-0' });
+
+    const r1 = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '198.51.100.1')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(r1.status).toBe(200);
+
+    const r2 = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '198.51.100.2')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(r2.status).toBe(200);
+
+    const r3 = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '198.51.100.3')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(r3.status).toBe(429);
+    expect(r3.body.error).toBe('RATE_LIMITED');
+  });
+
+  it('uses X-Forwarded-For when TRUST_PROXY_HOPS is 1', async () => {
+    const client = makeRateLimitApp({
+      INGEST_RATE_LIMIT_MAX: 2,
+      INGEST_IP_RATE_LIMIT_MAX: 100,
+      TRUST_PROXY_HOPS: 1,
+    });
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'xff-1' });
+
+    for (let i = 0; i < 2; i++) {
+      const ok = await client
+        .post(`/ingest/${SIM_SOURCE_SLUG}`)
+        .set('X-Forwarded-For', '198.51.100.10')
+        .set(makeGenericHeaders(body, SECRET))
+        .send(body);
+      expect(ok.status).toBe(200);
+    }
+
+    const blockedSameIp = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '198.51.100.10')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(blockedSameIp.status).toBe(429);
+
+    const allowedOtherIp = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '198.51.100.11')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(allowedOtherIp.status).toBe(200);
+  });
+
+  it('two IPv6 addresses in one /64 share a limit on /ingest', async () => {
+    const client = makeRateLimitApp({
+      INGEST_RATE_LIMIT_MAX: 2,
+      INGEST_IP_RATE_LIMIT_MAX: 100,
+      TRUST_PROXY_HOPS: 1,
+    });
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'v6-limit' });
+
+    const r1 = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '2001:db8:abcd:0012::1')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(r1.status).toBe(200);
+
+    const r2 = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '2001:0db8:abcd:12:ffff:ffff:ffff:9999')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(r2.status).toBe(200);
+
+    const r3 = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '2001:db8:abcd:12::abcd')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(r3.status).toBe(429);
+    expect(r3.body.error).toBe('RATE_LIMITED');
+
+    const r4OtherSlash64 = await client
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set('X-Forwarded-For', '2001:db8:abcd:13::1')
+      .set(makeGenericHeaders(body, SECRET))
+      .send(body);
+    expect(r4OtherSlash64.status).toBe(200);
+  });
+
+  it('rejects 201-char delivery ID and event type with 400 before DB write and accepts 200-char values for both adapters', async () => {
+    const id200 = 'd'.repeat(200);
+    const id201 = 'd'.repeat(201);
+    const type200 = 'e'.repeat(200);
+    const type201 = 'e'.repeat(201);
+
+    // 1. generic-hmac: 201-char deliveryId -> 400, no DB write
+    const genBody = JSON.stringify({ event: 'payment.created', orderId: 'len-gen-1' });
+    const genBadId = await request
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set(makeGenericHeaders(genBody, SECRET, { deliveryId: id201 }))
+      .send(genBody);
+    expect(genBadId.status).toBe(400);
+    expect(await db.collection('events').countDocuments({ eventId: id201 })).toBe(0);
+
+    // 2. generic-hmac: 201-char eventType -> 400, no DB write
+    const genBadTypeId = `gen-bad-type-${Date.now()}`;
+    const genBadTypeBody = JSON.stringify({ event: type201, orderId: 'len-gen-2' });
+    const genBadType = await request
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set(makeGenericHeaders(genBadTypeBody, SECRET, { deliveryId: genBadTypeId }))
+      .send(genBadTypeBody);
+    expect(genBadType.status).toBe(400);
+    expect(await db.collection('events').countDocuments({ eventId: genBadTypeId })).toBe(0);
+
+    // 3. generic-hmac: 200-char deliveryId + 200-char eventType -> 200
+    const genOkId = `g-${id200.slice(2)}`;
+    const genOkBody = JSON.stringify({ event: type200, orderId: 'len-gen-ok' });
+    const genOk = await request
+      .post(`/ingest/${SIM_SOURCE_SLUG}`)
+      .set(makeGenericHeaders(genOkBody, SECRET, { deliveryId: genOkId }))
+      .send(genOkBody);
+    expect(genOk.status).toBe(200);
+    expect(genOk.body.eventId).toBe(genOkId);
+    expect(await db.collection('events').countDocuments({ eventId: genOkId })).toBe(1);
+
+    // 4. github: 201-char deliveryId -> 400, no DB write
+    const ghBodyBadId = JSON.stringify({ ref: 'refs/heads/len-bad-id', uniq: Date.now() });
+    const ghBadId = await request
+      .post(`/ingest/${GH_SOURCE_SLUG}`)
+      .set(makeGithubHeaders(ghBodyBadId, SECRET, { deliveryId: id201 }))
+      .send(ghBodyBadId);
+    expect(ghBadId.status).toBe(400);
+    expect(await db.collection('events').countDocuments({ eventId: id201 })).toBe(0);
+
+    // 5. github: 201-char eventType -> 400, no DB write
+    const ghBadTypeId = `gh-bad-type-${Date.now()}`;
+    const ghBodyBadType = JSON.stringify({ ref: 'refs/heads/len-bad-type', uniq: Date.now() });
+    const ghBadType = await request
+      .post(`/ingest/${GH_SOURCE_SLUG}`)
+      .set(makeGithubHeaders(ghBodyBadType, SECRET, { deliveryId: ghBadTypeId, eventType: type201 }))
+      .send(ghBodyBadType);
+    expect(ghBadType.status).toBe(400);
+    expect(await db.collection('events').countDocuments({ eventId: ghBadTypeId })).toBe(0);
+
+    // 6. github: 200-char deliveryId + 200-char eventType -> 200
+    const ghOkId = `h-${id200.slice(2)}`;
+    const ghOkBody = JSON.stringify({ ref: 'refs/heads/len-ok', uniq: Date.now() });
+    const ghOk = await request
+      .post(`/ingest/${GH_SOURCE_SLUG}`)
+      .set(makeGithubHeaders(ghOkBody, SECRET, { deliveryId: ghOkId, eventType: type200 }))
+      .send(ghOkBody);
+    expect(ghOk.status).toBe(200);
+    expect(ghOk.body.eventId).toBe(ghOkId);
+    expect(await db.collection('events').countDocuments({ eventId: ghOkId })).toBe(1);
+  });
+});

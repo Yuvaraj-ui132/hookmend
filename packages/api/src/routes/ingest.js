@@ -18,7 +18,7 @@ import { Router } from 'express';
 import { createHash } from 'node:crypto';
 import { normalizeNodeEnv } from '@hookmend/common';
 import { rawBodyMiddleware } from '../middleware/rawBody.js';
-import { createRateLimiter } from '../middleware/rateLimit.js';
+import { createRateLimiter, normalizeIpKey } from '../middleware/rateLimit.js';
 import { AppError } from '../middleware/errorHandler.js';
 import * as githubAdapter from '../adapters/github.js';
 import * as genericHmacAdapter from '../adapters/generic-hmac.js';
@@ -41,6 +41,7 @@ const ADAPTERS = {
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PAYLOAD_DEPTH = 20;
+const MAX_IDENTIFIER_LENGTH = 200;
 
 /**
  * Recursively strips prototype-pollution keys and enforces max nesting depth.
@@ -104,17 +105,29 @@ function mapAdapterError(error) {
 export function createIngestRouter({ db, queue, config }) {
   const router = Router();
 
-  // Per-source rate limiter factory (slug:ip key, trust proxy set on app)
+  const perSourceMax = config?.INGEST_RATE_LIMIT_MAX ?? 100;
+  const ipMax = config?.INGEST_IP_RATE_LIMIT_MAX ?? perSourceMax * 5;
+  const windowMs = config?.INGEST_RATE_LIMIT_WINDOW_MS ?? 60000;
+
+  // IP-only rate limiter runs BEFORE per-source limiter and BEFORE body read
+  const ipLimiter = createRateLimiter({
+    windowMs,
+    max: ipMax,
+    keyGenerator: (req) => normalizeIpKey(req.ip),
+  });
+
+  // Per-source rate limiter factory (slug:ip key)
   const limiter = createRateLimiter({
-    windowMs: config.INGEST_RATE_LIMIT_WINDOW_MS,
-    max: config.INGEST_RATE_LIMIT_MAX,
-    keyGenerator: (req) => `${req.params.sourceSlug}:${req.ip}`,
+    windowMs,
+    max: perSourceMax,
+    keyGenerator: (req) => `${req.params.sourceSlug}:${normalizeIpKey(req.ip)}`,
   });
 
   const rawBody = rawBodyMiddleware(config.MAX_BODY_SIZE);
 
   router.post(
     '/ingest/:sourceSlug',
+    ipLimiter,
     limiter,
     ...rawBody,
     async (req, res, next) => {
@@ -163,6 +176,26 @@ export function createIngestRouter({ db, queue, config }) {
           throw mapAdapterError(verification.error);
         }
 
+        if (typeof verification.eventId !== 'string' || verification.eventId.length > MAX_IDENTIFIER_LENGTH) {
+          throw new AppError(
+            'EVENT_ID_INVALID',
+            `Delivery ID must not exceed ${MAX_IDENTIFIER_LENGTH} characters`,
+            400
+          );
+        }
+
+        if (
+          verification.eventType !== null &&
+          verification.eventType !== undefined &&
+          (typeof verification.eventType !== 'string' || verification.eventType.length > MAX_IDENTIFIER_LENGTH)
+        ) {
+          throw new AppError(
+            'INVALID_PAYLOAD',
+            `Event type must not exceed ${MAX_IDENTIFIER_LENGTH} characters`,
+            400
+          );
+        }
+
         // ── 6. Parse JSON (only after verify) ──────────────────────────────
         let payload;
         try {
@@ -185,6 +218,13 @@ export function createIngestRouter({ db, queue, config }) {
         }
         if (!eventType) {
           throw new AppError('INVALID_PAYLOAD', 'Missing event type', 400);
+        }
+        if (eventType.length > MAX_IDENTIFIER_LENGTH) {
+          throw new AppError(
+            'INVALID_PAYLOAD',
+            `Event type must not exceed ${MAX_IDENTIFIER_LENGTH} characters`,
+            400
+          );
         }
 
         // ── 8. Compute rawBodyHash and build header allow-list ──────────────

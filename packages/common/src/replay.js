@@ -2,7 +2,7 @@
  * replay.js — Replay quarantined events against a proposed schema (D23).
  */
 
-import Ajv from 'ajv';
+import { createAjv } from './ajv.js';
 
 /**
  * Replays quarantined events against a schema to test validity before approval.
@@ -27,7 +27,7 @@ export function replayEvents({ db, sourceId, eventType, driftFingerprint, schema
   return new Promise(async (resolve, reject) => {
     try {
       const jsonSchema = schema?.schema || schema;
-      const ajv = new Ajv({ allErrors: true, strict: false });
+      const ajv = createAjv();
       const validate = ajv.compile(jsonSchema);
 
       const eventsColl = db.collection('events');

@@ -2,7 +2,7 @@
  * containment.js — Output containment validation for AI-generated schema proposals (D29).
  */
 
-import Ajv from 'ajv';
+import { createAjv } from './ajv.js';
 
 const ALLOWED_OUTPUT_KEYS = new Set([
   'proposedSchemaJson',
@@ -100,7 +100,7 @@ export function validateAiOutput(output, sampleEventPayloads = [], maxSchemaByte
 
   // 5. Ajv compilation check
   try {
-    const ajv = new Ajv({ allErrors: true, strict: false });
+    const ajv = createAjv();
     ajv.compile(parsedSchema);
   } catch (err) {
     return { ok: false, reason: `Schema failed Ajv compilation: ${err.message}` };

@@ -7,12 +7,11 @@
 
 import { Router } from 'express';
 import { ObjectId } from 'mongodb';
-import Ajv from 'ajv';
 import { AppError } from '../middleware/errorHandler.js';
 import { createAdminAuthMiddleware } from '../middleware/adminAuth.js';
 import {
   writeAuditLog, replayEvents, QUEUE_NAMES,
-  validateDownstreamUrl, buildPaymentEvent, signGenericHmac,
+  validateDownstreamUrl, buildPaymentEvent, signGenericHmac, createAjv,
 } from '@hookmend/common';
 import logger from '../logger.js';
 import { randomUUID } from 'node:crypto';
@@ -216,7 +215,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       }
 
       // Check Ajv compilation
-      const ajv = new Ajv({ allErrors: true, strict: false });
+      const ajv = createAjv();
       try {
         ajv.compile(proposedSchema);
       } catch (compileErr) {
@@ -1079,7 +1078,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       }
 
       // Compile with Ajv
-      const ajv = new Ajv({ allErrors: true, strict: false });
+      const ajv = createAjv();
       try {
         ajv.compile(schema);
       } catch (compileErr) {

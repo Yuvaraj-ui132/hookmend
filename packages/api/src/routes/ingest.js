@@ -292,7 +292,7 @@ export function createIngestRouter({ db, queue, config }) {
                 eventType,
                 requestId,
               },
-              { jobId: `${verification.eventId}_v0` }
+              { jobId: `${insertedId}_v0` }
             );
           } catch (enqErr) {
             // Log but still return 200; Phase 2 reconciliation will recover

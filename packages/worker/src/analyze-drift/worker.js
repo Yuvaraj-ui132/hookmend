@@ -96,7 +96,10 @@ export async function analyzeDrift({ job, db, deps }) {
 
     await eventsColl.updateMany(
       { sourceId, eventType, driftFingerprint, status: 'quarantined' },
-      { $set: { status: 'requeue_pending', updatedAt: now } }
+      {
+        $set: { status: 'requeue_pending', statusChangedAt: now, updatedAt: now },
+        $inc: { requeueSeq: 1 },
+      }
     );
 
     await writeAuditLog(db, {

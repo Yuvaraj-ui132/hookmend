@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient, ObjectId } from 'mongodb';
 import supertest from 'supertest';
@@ -710,5 +710,113 @@ describe('Adapter-specific replay protection & body dedup', () => {
     expect(res2.body.deduplicated).toBe(true);
     expect(await db.collection('events').countDocuments({ sourceId: ghSourceId, eventId: deliveryId })).toBe(1);
     expect(queue.jobs).toHaveLength(1);
+  });
+});
+
+// ─── Placeholder "change-me" secret in production ────────────────────────────
+
+describe('Placeholder "change-me" webhook secret handling', () => {
+  const PLACEHOLDER_SECRET_VAR = 'TEST_CHANGEME_WEBHOOK_SECRET';
+  const PLACEHOLDER_SLUG = 'test-changeme-secret';
+  let prevSecretVal;
+
+  function makeAppForEnv(nodeEnv) {
+    const cfg = {
+      PORT: 0,
+      MONGODB_URI: process.env.MONGODB_URI,
+      MAX_BODY_SIZE: 524288,
+      TIMESTAMP_TOLERANCE_SECONDS: 300,
+      INGEST_RATE_LIMIT_MAX: 1000,
+      INGEST_RATE_LIMIT_WINDOW_MS: 60000,
+      EVENT_TTL_DAYS: 14,
+      LOG_LEVEL: 'silent',
+      VERSION: '0.4.0',
+    };
+    if (nodeEnv !== undefined) {
+      cfg.NODE_ENV = nodeEnv;
+    }
+    return supertest(createApp({ db, queue, config: cfg }));
+  }
+
+  beforeAll(async () => {
+    prevSecretVal = process.env[PLACEHOLDER_SECRET_VAR];
+    const now = new Date();
+    await db.collection('sources').insertOne({
+      slug: PLACEHOLDER_SLUG,
+      name: 'Placeholder Secret Source',
+      adapter: 'generic-hmac',
+      secretEnvVar: PLACEHOLDER_SECRET_VAR,
+      downstreamUrl: 'http://localhost:4001/receive',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  afterEach(() => {
+    if (prevSecretVal !== undefined) process.env[PLACEHOLDER_SECRET_VAR] = prevSecretVal;
+    else delete process.env[PLACEHOLDER_SECRET_VAR];
+    vi.restoreAllMocks();
+  });
+
+  it('rejects "change-me" webhook secret in production without logging var name or value', async () => {
+    process.env[PLACEHOLDER_SECRET_VAR] = 'change-me';
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'cm-prod-1' });
+    const headers = makeGenericHeaders(body, 'change-me');
+    const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+    const res = await makeAppForEnv('production')
+      .post(`/ingest/${PLACEHOLDER_SLUG}`)
+      .set(headers)
+      .send(body);
+
+    expect(res.status).toBe(500);
+    expect(res.body.error).toBe('INTERNAL_ERROR');
+    expect(JSON.stringify(res.body)).not.toContain(PLACEHOLDER_SECRET_VAR);
+    expect(JSON.stringify(res.body)).not.toContain('change-me');
+    expect(errSpy).toHaveBeenCalled();
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain(PLACEHOLDER_SECRET_VAR);
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain('change-me');
+  });
+
+  it('rejects "change-me" webhook secret when NODE_ENV is unset or misspelled', async () => {
+    process.env[PLACEHOLDER_SECRET_VAR] = 'change-me';
+    const prevNodeEnv = process.env.NODE_ENV;
+
+    try {
+      delete process.env.NODE_ENV;
+      const body1 = JSON.stringify({ event: 'payment.created', orderId: 'cm-unset-1' });
+      const resUnset = await makeAppForEnv(undefined)
+        .post(`/ingest/${PLACEHOLDER_SLUG}`)
+        .set(makeGenericHeaders(body1, 'change-me'))
+        .send(body1);
+      expect(resUnset.status).toBe(500);
+
+      process.env.NODE_ENV = 'test';
+      const body2 = JSON.stringify({ event: 'payment.created', orderId: 'cm-typo-1' });
+      const resTypo = await makeAppForEnv('staging')
+        .post(`/ingest/${PLACEHOLDER_SLUG}`)
+        .set(makeGenericHeaders(body2, 'change-me'))
+        .send(body2);
+      expect(resTypo.status).toBe(500);
+    } finally {
+      if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
+      else delete process.env.NODE_ENV;
+    }
+  });
+
+  it('accepts "change-me" webhook secret in development', async () => {
+    process.env[PLACEHOLDER_SECRET_VAR] = 'change-me';
+    const deliveryId = `cm-dev-${Date.now()}`;
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'cm-dev-1' });
+
+    const res = await makeAppForEnv('development')
+      .post(`/ingest/${PLACEHOLDER_SLUG}`)
+      .set(makeGenericHeaders(body, 'change-me', { deliveryId }))
+      .send(body);
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.eventId).toBe(deliveryId);
   });
 });

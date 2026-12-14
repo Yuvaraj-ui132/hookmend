@@ -23,6 +23,20 @@ export const QUEUE_NAMES = {
   ANALYZE_DRIFT: 'analyze-drift',
 };
 
+/**
+ * Normalize NODE_ENV fail-closed: only exact 'development' or 'test' remain
+ * non-production; unset, empty, or misspelled values default to 'production'.
+ *
+ * @param {string | undefined} env
+ * @returns {'development' | 'test' | 'production'}
+ */
+export function normalizeNodeEnv(env) {
+  if (env === 'development' || env === 'test') {
+    return env;
+  }
+  return 'production';
+}
+
 export const DEFAULT_CONFIG = {
   QUEUE_PREFIX: 'hookmend',
   PROCESS_EVENT_ATTEMPTS: 5,

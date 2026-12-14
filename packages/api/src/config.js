@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeNodeEnv } from '@hookmend/common';
 
 const rootPkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../package.json');
 const APP_VERSION = JSON.parse(readFileSync(rootPkgPath, 'utf8')).version;
@@ -17,11 +18,15 @@ function getConfig() {
     throw new Error('MONGODB_URI environment variable is required');
   }
 
-  const NODE_ENV = process.env.NODE_ENV || 'development';
-  const ADMIN_API_TOKEN = process.env.ADMIN_API_TOKEN || 'change-me';
+  const NODE_ENV = normalizeNodeEnv(process.env.NODE_ENV);
+  const ADMIN_API_TOKEN = process.env.ADMIN_API_TOKEN;
+
+  if (!ADMIN_API_TOKEN) {
+    throw new Error('ADMIN_API_TOKEN environment variable is required');
+  }
 
   if (NODE_ENV === 'production') {
-    if (!ADMIN_API_TOKEN || ADMIN_API_TOKEN === 'change-me' || ADMIN_API_TOKEN.length < 24) {
+    if (ADMIN_API_TOKEN === 'change-me' || ADMIN_API_TOKEN.length < 24) {
       throw new Error(
         'ADMIN_API_TOKEN must be set to a secure value of at least 24 characters in production'
       );

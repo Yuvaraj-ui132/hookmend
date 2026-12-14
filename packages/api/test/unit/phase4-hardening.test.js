@@ -10,7 +10,7 @@
  * (e) D50: Receiver slow mode
  */
 
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
 import supertest from 'supertest';
@@ -249,6 +249,71 @@ describe('D54(e): Production ADMIN_API_TOKEN startup guard', () => {
   });
 });
 
+describe('Fail-closed NODE_ENV & ADMIN_API_TOKEN startup defaults', () => {
+  const envBackup = {};
+
+  beforeEach(() => {
+    envBackup.NODE_ENV = process.env.NODE_ENV;
+    envBackup.ADMIN_API_TOKEN = process.env.ADMIN_API_TOKEN;
+    envBackup.MONGODB_URI = process.env.MONGODB_URI;
+  });
+
+  afterEach(() => {
+    if (envBackup.NODE_ENV !== undefined) process.env.NODE_ENV = envBackup.NODE_ENV;
+    else delete process.env.NODE_ENV;
+    if (envBackup.ADMIN_API_TOKEN !== undefined) process.env.ADMIN_API_TOKEN = envBackup.ADMIN_API_TOKEN;
+    else delete process.env.ADMIN_API_TOKEN;
+    if (envBackup.MONGODB_URI !== undefined) process.env.MONGODB_URI = envBackup.MONGODB_URI;
+    else delete process.env.MONGODB_URI;
+  });
+
+  it('treats unset NODE_ENV as production and rejects weak/short ADMIN_API_TOKEN', async () => {
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/test';
+    delete process.env.NODE_ENV;
+    process.env.ADMIN_API_TOKEN = 'short-dev-token';
+
+    const { default: getConfig } = await import('../../src/config.js');
+    expect(() => getConfig()).toThrow(/ADMIN_API_TOKEN/);
+
+    process.env.ADMIN_API_TOKEN = 'secure-token-that-is-at-least-24-chars';
+    expect(getConfig().NODE_ENV).toBe('production');
+  });
+
+  it('treats misspelled NODE_ENV as production', async () => {
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/test';
+    process.env.NODE_ENV = 'Development';
+    process.env.ADMIN_API_TOKEN = 'short-dev-token';
+
+    const { default: getConfig } = await import('../../src/config.js');
+    expect(() => getConfig()).toThrow(/ADMIN_API_TOKEN/);
+
+    process.env.NODE_ENV = 'staging';
+    process.env.ADMIN_API_TOKEN = 'secure-token-that-is-at-least-24-chars';
+    expect(getConfig().NODE_ENV).toBe('production');
+  });
+
+  it('throws on startup when ADMIN_API_TOKEN is missing even in development or test', async () => {
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/test';
+    delete process.env.ADMIN_API_TOKEN;
+
+    const { default: getConfig } = await import('../../src/config.js');
+    process.env.NODE_ENV = 'development';
+    expect(() => getConfig()).toThrow(/ADMIN_API_TOKEN/);
+
+    process.env.NODE_ENV = 'test';
+    expect(() => getConfig()).toThrow(/ADMIN_API_TOKEN/);
+  });
+
+  it('throws on startup when ADMIN_API_TOKEN is empty string in development', async () => {
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/test';
+    process.env.NODE_ENV = 'development';
+    process.env.ADMIN_API_TOKEN = '';
+
+    const { default: getConfig } = await import('../../src/config.js');
+    expect(() => getConfig()).toThrow(/ADMIN_API_TOKEN/);
+  });
+});
+
 // ────────────────────────────────────────────────────────────────────────────────
 // (d) D54(c): Admin auth 401 checks
 // ────────────────────────────────────────────────────────────────────────────────
@@ -380,7 +445,9 @@ describe('API Config Defaults', () => {
   it('defaults GEMINI_MODEL to gemini-3.8-flash when unset', async () => {
     const prevUri = process.env.MONGODB_URI;
     const prevModel = process.env.GEMINI_MODEL;
+    const prevToken = process.env.ADMIN_API_TOKEN;
     process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_test';
+    process.env.ADMIN_API_TOKEN = 'test-config-defaults-token-24chars';
     delete process.env.GEMINI_MODEL;
     try {
       const { getConfig } = await import('../../src/config.js');
@@ -389,6 +456,8 @@ describe('API Config Defaults', () => {
       if (prevUri === undefined) delete process.env.MONGODB_URI;
       else process.env.MONGODB_URI = prevUri;
       if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
+      if (prevToken === undefined) delete process.env.ADMIN_API_TOKEN;
+      else process.env.ADMIN_API_TOKEN = prevToken;
     }
   });
 
@@ -396,7 +465,9 @@ describe('API Config Defaults', () => {
     const { readFileSync } = await import('node:fs');
     const rootPkg = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
     const prevUri = process.env.MONGODB_URI;
+    const prevToken = process.env.ADMIN_API_TOKEN;
     process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_test';
+    process.env.ADMIN_API_TOKEN = 'test-config-defaults-token-24chars';
     try {
       const { getConfig } = await import('../../src/config.js');
       const cfg = getConfig();
@@ -416,6 +487,8 @@ describe('API Config Defaults', () => {
     } finally {
       if (prevUri === undefined) delete process.env.MONGODB_URI;
       else process.env.MONGODB_URI = prevUri;
+      if (prevToken === undefined) delete process.env.ADMIN_API_TOKEN;
+      else process.env.ADMIN_API_TOKEN = prevToken;
     }
   });
 
@@ -509,7 +582,9 @@ describe('HTTP Server Slowloris Timeouts', () => {
     });
 
     const prevUri = process.env.MONGODB_URI;
+    const prevToken = process.env.ADMIN_API_TOKEN;
     process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_timeout_test';
+    process.env.ADMIN_API_TOKEN = 'test-timeout-admin-token-24chars';
     const fakeDb = { collection: () => ({}), command: vi.fn().mockResolvedValue({ ok: 1 }) };
     const fakeQueue = {
       enqueue: vi.fn(),
@@ -537,6 +612,8 @@ describe('HTTP Server Slowloris Timeouts', () => {
       vi.resetModules();
       if (prevUri === undefined) delete process.env.MONGODB_URI;
       else process.env.MONGODB_URI = prevUri;
+      if (prevToken === undefined) delete process.env.ADMIN_API_TOKEN;
+      else process.env.ADMIN_API_TOKEN = prevToken;
     }
   });
 });

@@ -16,6 +16,7 @@
  */
 
 import net from 'node:net';
+import { normalizeNodeEnv } from './constants.js';
 
 const ALWAYS_BLOCKED_LIST = new net.BlockList();
 ALWAYS_BLOCKED_LIST.addSubnet('0.0.0.0', 8, 'ipv4');
@@ -184,7 +185,7 @@ export function validateDownstreamUrl(url, config = {}) {
     return 'downstreamUrl host "metadata.google.internal" is always forbidden';
   }
 
-  const isProduction = config.NODE_ENV === 'production';
+  const isProduction = normalizeNodeEnv(config?.NODE_ENV) === 'production';
   const allowPrivate = config.ALLOW_PRIVATE_DOWNSTREAM === true;
 
   // Loopback by hostname

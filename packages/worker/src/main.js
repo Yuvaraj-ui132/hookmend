@@ -11,6 +11,7 @@ import {
   createLogger,
   createBullQueue,
   DEFAULT_CONFIG,
+  normalizeNodeEnv,
 } from '@hookmend/common';
 import { createProcessEventWorker } from './process-event/index.js';
 import { createAnalyzeDriftWorker } from './analyze-drift/index.js';
@@ -50,7 +51,7 @@ export function startReconcileLoop({ db, queue, config = {}, logger = console })
 export async function startWorkerApp(overrides = {}) {
   const config = {
     ...DEFAULT_CONFIG,
-    NODE_ENV: process.env.NODE_ENV || 'development',
+    NODE_ENV: normalizeNodeEnv(process.env.NODE_ENV),
     MONGODB_URI: process.env.MONGODB_URI,
     REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
     QUEUE_PREFIX: process.env.QUEUE_PREFIX || DEFAULT_CONFIG.QUEUE_PREFIX,
@@ -79,6 +80,8 @@ export async function startWorkerApp(overrides = {}) {
     GEMINI_MODEL: process.env.GEMINI_MODEL,
     ...overrides.config,
   };
+
+  config.NODE_ENV = normalizeNodeEnv(config.NODE_ENV);
 
   if (!overrides.db && !config.MONGODB_URI) {
     throw new Error('MONGODB_URI environment variable is required');

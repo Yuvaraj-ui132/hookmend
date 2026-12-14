@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import dns from 'node:dns';
 import { Agent, fetch as undiciFetch } from 'undici';
-import { isBlockedAddress, signGenericHmac } from '@hookmend/common';
+import { isBlockedAddress, normalizeNodeEnv, signGenericHmac } from '@hookmend/common';
 
 /**
  * Computes exponential backoff: min(2^attemptsMade * baseMs, maxMs)
@@ -212,7 +212,11 @@ export async function deliverEvent({
     throw err;
   }
 
-  const isProduction = (config.NODE_ENV || process.env.NODE_ENV) === 'production';
+  const rawNodeEnv =
+    config && Object.prototype.hasOwnProperty.call(config, 'NODE_ENV')
+      ? config.NODE_ENV
+      : process.env.NODE_ENV;
+  const isProduction = normalizeNodeEnv(rawNodeEnv) === 'production';
   const allowPrivate = config.ALLOW_PRIVATE_DOWNSTREAM === true || process.env.ALLOW_PRIVATE_DOWNSTREAM === 'true';
 
   let cleanHost = host;

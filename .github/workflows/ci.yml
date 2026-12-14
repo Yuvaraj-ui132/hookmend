@@ -127,6 +127,7 @@ jobs:
       - name: Run seed
         run: npm run seed
         env:
+          NODE_ENV: test
           MONGODB_URI: mongodb://localhost:27017/hookmend?replicaSet=rs0&directConnection=true
           REDIS_URL: redis://localhost:6379
           ADMIN_API_TOKEN: ci-integration-admin-token-seed
@@ -136,6 +137,7 @@ jobs:
       - name: Phase 1 exit test
         run: npm run exit-test:phase1
         env:
+          NODE_ENV: test
           MONGODB_URI: mongodb://localhost:27017/hookmend?replicaSet=rs0&directConnection=true
           REDIS_URL: redis://localhost:6379
           ADMIN_API_TOKEN: ci-integration-admin-token-phase1
@@ -145,6 +147,7 @@ jobs:
       - name: Phase 2 exit test
         run: npm run exit-test:phase2
         env:
+          NODE_ENV: test
           MONGODB_URI: mongodb://localhost:27017/hookmend?replicaSet=rs0&directConnection=true
           REDIS_URL: redis://localhost:6379
           ADMIN_API_TOKEN: ci-integration-admin-token-phase2
@@ -154,6 +157,7 @@ jobs:
       - name: Phase 3A exit test
         run: npm run exit-test:phase3a
         env:
+          NODE_ENV: test
           MONGODB_URI: mongodb://localhost:27017/hookmend?replicaSet=rs0&directConnection=true
           REDIS_URL: redis://localhost:6379
           ADMIN_API_TOKEN: ci-integration-admin-token-phase3a
@@ -164,6 +168,7 @@ jobs:
       - name: Phase 3B exit test
         run: npm run exit-test:phase3b
         env:
+          NODE_ENV: test
           MONGODB_URI: mongodb://localhost:27017/hookmend?replicaSet=rs0&directConnection=true
           REDIS_URL: redis://localhost:6379
           ADMIN_API_TOKEN: ci-integration-admin-token-phase3b
@@ -187,6 +192,7 @@ jobs:
         # C1, C2, C4 are safe: they use ioredis directly or kill/respawn workers, not service containers.
         run: npm run chaos -- --ci --only C1,C2,C4
         env:
+          NODE_ENV: test
           MONGODB_URI: mongodb://localhost:27017/hookmend?replicaSet=rs0&directConnection=true
           REDIS_URL: redis://localhost:6379
           ADMIN_API_TOKEN: ci-integration-admin-token-chaos

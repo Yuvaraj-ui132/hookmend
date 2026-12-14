@@ -5,14 +5,16 @@
  * Rules:
  * - Must parse as http or https scheme
  * - Rejects embedded credentials (username/password)
- * - Normalizes IPv4-mapped / IPv4-compatible IPv6 addresses to IPv4 before checking
+ * - Normalizes IPv4-mapped, IPv4-compatible, IPv4-translated (::ffff:0:0:0/96),
+ *   NAT64 (64:ff9b::/96), and 6to4 (2002::/16) addresses to IPv4 before checking
  * - Uses Node net.BlockList for all blocked/private ranges
  * - ALWAYS rejects 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 169.254.0.0/16 (IMDS),
  *   multicast (224.0.0.0/4, ff00::/8), reserved (240.0.0.0/4), ::, fe80::/10,
- *   and host "metadata.google.internal" in all environments
+ *   Teredo (2001::/32), and host "metadata.google.internal" in all environments
  * - Rejects loopback (127.0.0.0/8, ::1, localhost), RFC1918 (10/8, 172.16/12,
- *   192.168/16), and IPv6 unique local (fc00::/7) in production unless
- *   ALLOW_PRIVATE_DOWNSTREAM=true
+ *   192.168/16), 192.0.0.0/24, 198.18.0.0/15, NAT64 local-use (64:ff9b:1::/48),
+ *   deprecated site-local (fec0::/10), and IPv6 unique local (fc00::/7) in
+ *   production unless ALLOW_PRIVATE_DOWNSTREAM=true
  */
 
 import net from 'node:net';
@@ -27,14 +29,19 @@ ALWAYS_BLOCKED_LIST.addSubnet('240.0.0.0', 4, 'ipv4');
 ALWAYS_BLOCKED_LIST.addAddress('::', 'ipv6');
 ALWAYS_BLOCKED_LIST.addSubnet('fe80::', 10, 'ipv6');
 ALWAYS_BLOCKED_LIST.addSubnet('ff00::', 8, 'ipv6');
+ALWAYS_BLOCKED_LIST.addSubnet('2001::', 32, 'ipv6');
 
 const PRIVATE_BLOCK_LIST = new net.BlockList();
 PRIVATE_BLOCK_LIST.addSubnet('127.0.0.0', 8, 'ipv4');
 PRIVATE_BLOCK_LIST.addSubnet('10.0.0.0', 8, 'ipv4');
 PRIVATE_BLOCK_LIST.addSubnet('172.16.0.0', 12, 'ipv4');
+PRIVATE_BLOCK_LIST.addSubnet('192.0.0.0', 24, 'ipv4');
 PRIVATE_BLOCK_LIST.addSubnet('192.168.0.0', 16, 'ipv4');
+PRIVATE_BLOCK_LIST.addSubnet('198.18.0.0', 15, 'ipv4');
 PRIVATE_BLOCK_LIST.addAddress('::1', 'ipv6');
+PRIVATE_BLOCK_LIST.addSubnet('64:ff9b:1::', 48, 'ipv6');
 PRIVATE_BLOCK_LIST.addSubnet('fc00::', 7, 'ipv6');
+PRIVATE_BLOCK_LIST.addSubnet('fec0::', 10, 'ipv6');
 
 /**
  * Expands a valid IPv6 literal into eight 16-bit integer groups.
@@ -74,10 +81,20 @@ function parseIpv6Groups(ip) {
   return hextets.map((h) => parseInt(h, 16));
 }
 
+function groupsToIpv4(hiGroup, loGroup) {
+  return [
+    (hiGroup >> 8) & 0xff,
+    hiGroup & 0xff,
+    (loGroup >> 8) & 0xff,
+    loGroup & 0xff,
+  ].join('.');
+}
+
 /**
- * Normalizes an IP address string and maps IPv4-mapped (::ffff:0:0/96,
- * including hex forms like ::ffff:a9fe:a9fe) and IPv4-compatible IPv6
- * addresses to their canonical IPv4 form before BlockList evaluation.
+ * Normalizes an IP address string and extracts embedded IPv4 addresses from
+ * IPv4-mapped (::ffff:0:0/96), IPv4-translated (::ffff:0:0:0/96),
+ * IPv4-compatible, NAT64 (64:ff9b::/96), and 6to4 (2002::/16) prefixes
+ * before BlockList evaluation.
  *
  * @param {string} ip
  * @returns {{ ip: string, family: 'ipv4'|'ipv6' }|null}
@@ -111,15 +128,30 @@ export function normalizeIpAddress(ip) {
   const isV4Mapped = isAllZeroPrefix && groups[5] === 0xffff;
   // IPv4-compatible IPv6 (::x.x.x.x excluding unspecified :: and loopback ::1)
   const isV4Compat = isAllZeroPrefix && groups[5] === 0 && (groups[6] !== 0 || groups[7] > 1);
+  // IPv4-translated SIIT (::ffff:0:0:0/96, e.g. ::ffff:0:a9fe:a9fe)
+  const isV4Translated =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0xffff &&
+    groups[5] === 0;
+  // NAT64 well-known prefix (64:ff9b::/96)
+  const isNat64 =
+    groups[0] === 0x0064 &&
+    groups[1] === 0xff9b &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0;
 
-  if (isV4Mapped || isV4Compat) {
-    const ipv4 = [
-      (groups[6] >> 8) & 0xff,
-      groups[6] & 0xff,
-      (groups[7] >> 8) & 0xff,
-      groups[7] & 0xff,
-    ].join('.');
-    return { ip: ipv4, family: 'ipv4' };
+  if (isV4Mapped || isV4Compat || isV4Translated || isNat64) {
+    return { ip: groupsToIpv4(groups[6], groups[7]), family: 'ipv4' };
+  }
+
+  // 6to4 (2002::/16): embedded IPv4 sits in groups[1] and groups[2]
+  if (groups[0] === 0x2002) {
+    return { ip: groupsToIpv4(groups[1], groups[2]), family: 'ipv4' };
   }
 
   return { ip: cleanIp, family: 'ipv6' };

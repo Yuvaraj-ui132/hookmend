@@ -205,4 +205,12 @@ describe('generic-hmac adapter', () => {
     expect(result.ok).toBe(false);
     expect(result.error).toBe('SIGNATURE_INVALID');
   });
+
+  it('rejects delivery ID containing "." with EVENT_ID_INVALID', async () => {
+    const ts = makeTimestamp();
+    const badId = 'part1.part2';
+    const result = await verifyGenericHmac(body, validHeaders(ts, { 'x-gateway-delivery-id': badId }), SECRET);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('EVENT_ID_INVALID');
+  });
 });

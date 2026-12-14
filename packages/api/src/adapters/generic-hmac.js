@@ -50,6 +50,9 @@ export async function verify(rawBody, headers, secret) {
   if (!deliveryId) {
     return fail('EVENT_ID_MISSING');
   }
+  if (typeof deliveryId !== 'string' || deliveryId.includes('.')) {
+    return fail('EVENT_ID_INVALID');
+  }
 
   // Compute expected HMAC over "${timestamp}.${deliveryId}.${rawBody}"
   const signingInput = `${tsHeader}.${deliveryId}.${rawBody.toString()}`;

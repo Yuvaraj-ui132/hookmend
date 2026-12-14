@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient, ObjectId } from 'mongodb';
+import { UnrecoverableError } from 'bullmq';
 import { processEvent } from '../src/processor.js';
 
 describe('processEvent', () => {
@@ -629,5 +630,354 @@ describe('processEvent', () => {
     expect(updated.claimId).toBeTruthy();
     expect(updated.claimedAt).toBeInstanceOf(Date);
     expect(fakeLogger1.warn.mock.calls.length + fakeLogger2.warn.mock.calls.length).toBe(1);
+  });
+
+  it('releases claim to failed on error after claim, then retry delivers event once', async () => {
+    const eventId = 'evt_err_after_claim_retry';
+    const initialTime = new Date('2026-01-01T00:00:00.000Z');
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_err_retry',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-retry' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: initialTime,
+      updatedAt: initialTime,
+    });
+
+    const schemasCol = db.collection('schemas');
+    const flakyDb = {
+      collection(name) {
+        const col = db.collection(name);
+        if (name !== 'schemas') {
+          return col;
+        }
+        return new Proxy(col, {
+          get(target, prop) {
+            if (prop === 'findOne') {
+              return async () => {
+                throw new Error('Temporary DB error after claim');
+              };
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      },
+    };
+    expect(schemasCol).toBeDefined();
+
+    const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const attempt1Job = {
+      id: `${eventId}_v0`,
+      data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+      opts: { attempts: 3 },
+      attemptsMade: 0,
+    };
+
+    await expect(
+      processEvent({
+        job: attempt1Job,
+        db: flakyDb,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      })
+    ).rejects.toThrow('Temporary DB error after claim');
+
+    const afterFailure = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(afterFailure.status).toBe('failed');
+    expect(afterFailure.lastError?.message).toContain('Temporary DB error after claim');
+    expect(afterFailure.statusChangedAt).toBeInstanceOf(Date);
+    expect(afterFailure.updatedAt.getTime()).toBeGreaterThan(initialTime.getTime());
+    expect(fakeFetch).not.toHaveBeenCalled();
+
+    const attempt2Job = {
+      ...attempt1Job,
+      attemptsMade: 1,
+    };
+
+    await processEvent({
+      job: attempt2Job,
+      db,
+      deps: {
+        fetch: fakeFetch,
+        queue: fakeQueue,
+        logger: fakeLogger,
+        config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+      },
+    });
+
+    expect(fakeFetch).toHaveBeenCalledTimes(1);
+    const afterRetry = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(afterRetry.status).toBe('delivered');
+  });
+
+  it('does not leave event in processing when error happens on every attempt', async () => {
+    const eventId = 'evt_err_every_attempt';
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_err_all',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-all' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const failingDb = {
+      collection(name) {
+        const col = db.collection(name);
+        if (name !== 'schemas') {
+          return col;
+        }
+        return new Proxy(col, {
+          get(target, prop) {
+            if (prop === 'findOne') {
+              return async () => {
+                throw new Error('Persistent schema lookup failure');
+              };
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      },
+    };
+
+    const fakeFetch = vi.fn();
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    for (let attemptsMade = 0; attemptsMade < 3; attemptsMade++) {
+      await expect(
+        processEvent({
+          job: {
+            id: `${eventId}_v0`,
+            data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+            opts: { attempts: 3 },
+            attemptsMade,
+          },
+          db: failingDb,
+          deps: {
+            fetch: fakeFetch,
+            queue: fakeQueue,
+            logger: fakeLogger,
+            config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+          },
+        })
+      ).rejects.toThrow('Persistent schema lookup failure');
+
+      const doc = await db.collection('events').findOne({ _id: insertRes.insertedId });
+      expect(doc.status).not.toBe('processing');
+      expect(doc.status).toBe('failed');
+      expect(doc.lastError?.message).toContain('Persistent schema lookup failure');
+    }
+
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+
+  it('marks event dead with expireAt and audit log when source is not found', async () => {
+    const eventId = 'evt_missing_source';
+    const missingSourceId = new ObjectId();
+    const insertRes = await db.collection('events').insertOne({
+      sourceId: missingSourceId,
+      sourceSlug: 'missing-source',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_missing_src',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-nosrc' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const fakeFetch = vi.fn();
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await expect(
+      processEvent({
+        job: {
+          id: `${eventId}_v0`,
+          data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+          opts: { attempts: 5 },
+          attemptsMade: 0,
+        },
+        db,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      })
+    ).rejects.toThrow(UnrecoverableError);
+
+    expect(fakeFetch).not.toHaveBeenCalled();
+
+    const updated = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(updated.status).toBe('dead');
+    expect(updated.expireAt).toBeInstanceOf(Date);
+    expect(updated.lastError?.message).toContain('Source not found');
+
+    const audit = await db.collection('audit_log').findOne({
+      entityId: insertRes.insertedId,
+      action: 'event.dead',
+    });
+    expect(audit).not.toBeNull();
+  });
+
+  it('keeps status delivered when an error is thrown after status became delivered', async () => {
+    const eventId = 'evt_err_after_delivered';
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_err_deliv',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-deliv' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const dbWithFailingAudit = {
+      collection(name) {
+        const col = db.collection(name);
+        if (name !== 'audit_log') {
+          return col;
+        }
+        return new Proxy(col, {
+          get(target, prop) {
+            if (prop === 'insertOne') {
+              return async () => {
+                throw new Error('Audit write failed after delivery');
+              };
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      },
+    };
+
+    const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await expect(
+      processEvent({
+        job: {
+          id: `${eventId}_v0`,
+          data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+          opts: { attempts: 3 },
+          attemptsMade: 0,
+        },
+        db: dbWithFailingAudit,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      })
+    ).rejects.toThrow('Audit write failed after delivery');
+
+    const updated = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(updated.status).toBe('delivered');
+    expect(updated.downstreamStatus).toBe(200);
+  });
+
+  it('logs release failure and still rethrows original error if releasing claim fails', async () => {
+    const eventId = 'evt_release_update_fails';
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_rel_fail',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-relfail' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const brokenDb = {
+      collection(name) {
+        const col = db.collection(name);
+        if (name === 'schemas') {
+          return new Proxy(col, {
+            get(target, prop) {
+              if (prop === 'findOne') {
+                return async () => {
+                  throw new Error('Original processing error');
+                };
+              }
+              const val = Reflect.get(target, prop, target);
+              return typeof val === 'function' ? val.bind(target) : val;
+            },
+          });
+        }
+        if (name === 'events') {
+          return new Proxy(col, {
+            get(target, prop) {
+              if (prop === 'updateOne') {
+                return async () => {
+                  throw new Error('Release updateOne failed');
+                };
+              }
+              const val = Reflect.get(target, prop, target);
+              return typeof val === 'function' ? val.bind(target) : val;
+            },
+          });
+        }
+        return col;
+      },
+    };
+
+    const fakeFetch = vi.fn();
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    await expect(
+      processEvent({
+        job: {
+          id: `${eventId}_v0`,
+          data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+          opts: { attempts: 3 },
+          attemptsMade: 0,
+        },
+        db: brokenDb,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger,
+          config: { EVENT_TTL_DAYS: 14, DOWNSTREAM_TIMEOUT_MS: 5000 },
+        },
+      })
+    ).rejects.toThrow('Original processing error');
+
+    expect(fakeLogger.error).toHaveBeenCalled();
   });
 });

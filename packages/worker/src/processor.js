@@ -18,6 +18,11 @@ import {
 } from '@hookmend/common';
 import { classifyDeliveryResponse, deliverEvent } from './delivery.js';
 
+function sanitizeErrorMessage(rawMessage, fallback = 'Unexpected error') {
+  const text = rawMessage ? String(rawMessage) : fallback;
+  return text.replace(/https?:\/\/[^\s]+/gi, '[redacted]').slice(0, 200);
+}
+
 export async function processEvent({ job, db, deps }) {
   const {
     fetch: fetchImpl,
@@ -92,6 +97,7 @@ export async function processEvent({ job, db, deps }) {
     return;
   }
 
+  try {
   // 2. Fetch source
   const source = await db.collection('sources').findOne({ _id: event.sourceId });
   if (!source) {
@@ -371,4 +377,82 @@ export async function processEvent({ job, db, deps }) {
   );
 
   throw new UnrecoverableError(failureMessage);
+  } catch (err) {
+    if (err instanceof UnrecoverableError) {
+      try {
+        const deadAt = nowFn();
+        const ttlDays = config.EVENT_TTL_DAYS || 14;
+        const expireAt = new Date(deadAt.getTime() + ttlDays * 86400000);
+        const errorMsg = sanitizeErrorMessage(err?.message, 'Unrecoverable processing error');
+        const errorCode = err?.code || err?.name || 'UNRECOVERABLE_ERROR';
+
+        const deadRes = await db.collection('events').updateOne(
+          { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
+          {
+            $set: {
+              status: EVENT_STATUS.DEAD,
+              expireAt,
+              lastError: {
+                code: errorCode,
+                message: errorMsg,
+                at: deadAt,
+              },
+              statusChangedAt: deadAt,
+              updatedAt: deadAt,
+            },
+          }
+        );
+
+        if ((deadRes?.modifiedCount ?? deadRes?.matchedCount ?? 0) > 0) {
+          await writeAuditLog(db, {
+            actor: 'worker:process-event',
+            action: 'event.dead',
+            entityType: 'event',
+            entityId: eventObjectId,
+            detail: {
+              reason: 'unrecoverable_error',
+              code: errorCode,
+              message: errorMsg,
+            },
+            timestamp: deadAt,
+          });
+        }
+      } catch (deadErr) {
+        logger.error?.(
+          { err: deadErr?.message || deadErr, eventId: event.eventId, claimId },
+          'Failed to mark claimed event dead after UnrecoverableError'
+        );
+      }
+      throw err;
+    }
+
+    try {
+      const failedAt = nowFn();
+      const errorMsg = sanitizeErrorMessage(err?.message || (err !== undefined ? String(err) : ''), 'Unexpected error');
+      const errorCode = err?.code || err?.cause?.code || err?.name || 'UNEXPECTED_ERROR';
+
+      await db.collection('events').updateOne(
+        { _id: eventObjectId, status: EVENT_STATUS.PROCESSING, claimId },
+        {
+          $set: {
+            status: EVENT_STATUS.FAILED,
+            lastError: {
+              code: errorCode,
+              message: errorMsg,
+              at: failedAt,
+            },
+            statusChangedAt: failedAt,
+            updatedAt: failedAt,
+          },
+        }
+      );
+    } catch (releaseErr) {
+      logger.error?.(
+        { err: releaseErr?.message || releaseErr, eventId: event.eventId, claimId },
+        'Failed to release claimed event back to failed after unexpected error'
+      );
+    }
+
+    throw err;
+  }
 }

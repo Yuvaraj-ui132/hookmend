@@ -8,11 +8,13 @@ All Hookmend configuration is driven by environment variables (see [`.env.exampl
 | --- | --- | --- |
 | `MONGODB_URI` | `mongodb://localhost:27017/hookmend?directConnection=true` | MongoDB connection URI (replica set required for ChangeStreams). |
 | `PORT` | `3000` | HTTP listen port for the Gateway API. |
+| `TRUST_PROXY_HOPS` | `0` | Trusted reverse-proxy hops for rate-limit IP extraction (`0` ignores `X-Forwarded-For` to prevent spoofing; any deployment behind a reverse proxy must set this to `>= 1`, e.g. `1`). |
 | `NODE_ENV` | `production` (when unset or not `development`/`test`) | Runtime environment (`production`, `development`, `test`). |
 | `ADMIN_API_TOKEN` | *(required, no default)* | Bearer token for administrative REST and SSE endpoints (`.env.example` sets `change-me` for local dev). |
 | `MAX_BODY_SIZE` | `524288` | Ingest body size limit in bytes (`512` KB). |
 | `TIMESTAMP_TOLERANCE_SECONDS` | `300` | Allowed past/future clock skew for `generic-hmac` timestamps (seconds). |
-| `INGEST_RATE_LIMIT_MAX` | `100` | Maximum ingest requests per client/source per window. |
+| `INGEST_RATE_LIMIT_MAX` | `100` | Maximum ingest requests per client/source (`slug:ip`, IPv6 `/64`) per window. |
+| `INGEST_IP_RATE_LIMIT_MAX` | `5x INGEST_RATE_LIMIT_MAX` (`500`) | IP-only ingest rate limit per window (runs before per-source limiter and body read, IPv6 `/64`). |
 | `INGEST_RATE_LIMIT_WINDOW_MS` | `60000` | Ingest rate limiter window duration (ms). |
 | `EVENT_TTL_DAYS` | `14` | TTL retention period for terminal `delivered` and `dead` events (days). |
 | `LOG_LEVEL` | `info` | Pino logger level (`debug`, `info`, `warn`, `error`). |

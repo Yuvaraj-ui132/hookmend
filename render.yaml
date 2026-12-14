@@ -10,6 +10,8 @@ services:
         value: production
       - key: PORT
         value: "3000"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
       - key: MONGO_MAX_POOL_SIZE
         value: "5"
       - key: ADMIN_RATE_LIMIT_MAX

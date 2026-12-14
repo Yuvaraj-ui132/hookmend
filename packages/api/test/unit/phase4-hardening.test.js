@@ -492,6 +492,57 @@ describe('API Config Defaults', () => {
     }
   });
 
+  it('defaults TRUST_PROXY_HOPS to 0 and INGEST_IP_RATE_LIMIT_MAX to 5x INGEST_RATE_LIMIT_MAX', async () => {
+    const prevUri = process.env.MONGODB_URI;
+    const prevToken = process.env.ADMIN_API_TOKEN;
+    const prevIngestMax = process.env.INGEST_RATE_LIMIT_MAX;
+    const prevIpMax = process.env.INGEST_IP_RATE_LIMIT_MAX;
+    const prevHops = process.env.TRUST_PROXY_HOPS;
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_test';
+    process.env.ADMIN_API_TOKEN = 'test-config-defaults-token-24chars';
+    delete process.env.INGEST_RATE_LIMIT_MAX;
+    delete process.env.INGEST_IP_RATE_LIMIT_MAX;
+    delete process.env.TRUST_PROXY_HOPS;
+
+    try {
+      const { getConfig } = await import('../../src/config.js');
+      const dft = getConfig();
+      expect(dft.TRUST_PROXY_HOPS).toBe(0);
+      expect(dft.INGEST_RATE_LIMIT_MAX).toBe(100);
+      expect(dft.INGEST_IP_RATE_LIMIT_MAX).toBe(500);
+
+      process.env.INGEST_RATE_LIMIT_MAX = '10';
+      expect(getConfig().INGEST_IP_RATE_LIMIT_MAX).toBe(50);
+
+      process.env.INGEST_IP_RATE_LIMIT_MAX = '25';
+      process.env.TRUST_PROXY_HOPS = '2';
+      const custom = getConfig();
+      expect(custom.INGEST_IP_RATE_LIMIT_MAX).toBe(25);
+      expect(custom.TRUST_PROXY_HOPS).toBe(2);
+    } finally {
+      if (prevUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevUri;
+      if (prevToken === undefined) delete process.env.ADMIN_API_TOKEN;
+      else process.env.ADMIN_API_TOKEN = prevToken;
+      if (prevIngestMax === undefined) delete process.env.INGEST_RATE_LIMIT_MAX;
+      else process.env.INGEST_RATE_LIMIT_MAX = prevIngestMax;
+      if (prevIpMax === undefined) delete process.env.INGEST_IP_RATE_LIMIT_MAX;
+      else process.env.INGEST_IP_RATE_LIMIT_MAX = prevIpMax;
+      if (prevHops === undefined) delete process.env.TRUST_PROXY_HOPS;
+      else process.env.TRUST_PROXY_HOPS = prevHops;
+    }
+  });
+
+  it('normalizeIpKey groups native IPv6 by /64 and unwraps IPv4-mapped IPv6', async () => {
+    const { normalizeIpKey } = await import('../../src/middleware/rateLimit.js');
+    expect(normalizeIpKey('203.0.113.5')).toBe('203.0.113.5');
+    expect(normalizeIpKey('::ffff:203.0.113.5')).toBe('203.0.113.5');
+    expect(normalizeIpKey('::ffff:203.0.113.6')).toBe('203.0.113.6');
+    expect(normalizeIpKey('2001:db8:abcd:0012::1')).toBe('2001:db8:abcd:12::/64');
+    expect(normalizeIpKey('2001:0db8:abcd:12:ffff:ffff:ffff:9999')).toBe('2001:db8:abcd:12::/64');
+    expect(normalizeIpKey('2001:db8:abcd:13::1')).toBe('2001:db8:abcd:13::/64');
+  });
+
   it('caches GET /health for 2000ms before querying MongoDB and Redis again', async () => {
     const dbPing = vi.fn().mockResolvedValue({ ok: 1 });
     const queuePing = vi.fn().mockResolvedValue(true);
@@ -561,6 +612,45 @@ describe('Admin /api Rate Limiting', () => {
     expect(limitedRes.status).toBe(429);
     expect(limitedRes.body.error).toBe('RATE_LIMITED');
     expect(limitedRes.headers['x-content-type-options']).toBe('nosniff');
+  });
+
+  it('ignores faked X-Forwarded-For on /api when TRUST_PROXY_HOPS is 0 and honors it when 1', async () => {
+    const { createApp } = await import('../../src/server.js');
+    const auth = `Bearer ${ctx.config.ADMIN_API_TOKEN}`;
+
+    const app0 = createApp({
+      db: ctx.db,
+      queue: ctx.queue,
+      config: { ...ctx.config, ADMIN_RATE_LIMIT_MAX: 2, ADMIN_RATE_LIMIT_WINDOW_MS: 60000, TRUST_PROXY_HOPS: 0 },
+    });
+    expect((await supertest(app0).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '203.0.113.1')).status).toBe(200);
+    expect((await supertest(app0).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '203.0.113.2')).status).toBe(200);
+    expect((await supertest(app0).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '203.0.113.3')).status).toBe(429);
+
+    const app1 = createApp({
+      db: ctx.db,
+      queue: ctx.queue,
+      config: { ...ctx.config, ADMIN_RATE_LIMIT_MAX: 2, ADMIN_RATE_LIMIT_WINDOW_MS: 60000, TRUST_PROXY_HOPS: 1 },
+    });
+    expect((await supertest(app1).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '203.0.113.1')).status).toBe(200);
+    expect((await supertest(app1).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '203.0.113.1')).status).toBe(200);
+    expect((await supertest(app1).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '203.0.113.1')).status).toBe(429);
+    expect((await supertest(app1).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '203.0.113.2')).status).toBe(200);
+  });
+
+  it('groups IPv6 addresses by /64 on /api rate limiter', async () => {
+    const { createApp } = await import('../../src/server.js');
+    const auth = `Bearer ${ctx.config.ADMIN_API_TOKEN}`;
+
+    const appV6 = createApp({
+      db: ctx.db,
+      queue: ctx.queue,
+      config: { ...ctx.config, ADMIN_RATE_LIMIT_MAX: 2, ADMIN_RATE_LIMIT_WINDOW_MS: 60000, TRUST_PROXY_HOPS: 1 },
+    });
+    expect((await supertest(appV6).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '2001:db8:1:2::1')).status).toBe(200);
+    expect((await supertest(appV6).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '2001:0db8:0001:0002:abcd::2')).status).toBe(200);
+    expect((await supertest(appV6).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '2001:db8:1:2::99')).status).toBe(429);
+    expect((await supertest(appV6).get('/api/sources').set('Authorization', auth).set('X-Forwarded-For', '2001:db8:1:3::1')).status).toBe(200);
   });
 });
 

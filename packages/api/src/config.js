@@ -33,13 +33,28 @@ function getConfig() {
     }
   }
 
+  const INGEST_RATE_LIMIT_MAX = parseInt(process.env.INGEST_RATE_LIMIT_MAX || '100', 10);
+  const parsedIngestIpMax = parseInt(process.env.INGEST_IP_RATE_LIMIT_MAX ?? '', 10);
+  const INGEST_IP_RATE_LIMIT_MAX =
+    Number.isInteger(parsedIngestIpMax) && parsedIngestIpMax > 0
+      ? parsedIngestIpMax
+      : INGEST_RATE_LIMIT_MAX * 5;
+
+  const parsedTrustProxyHops = parseInt(process.env.TRUST_PROXY_HOPS ?? '', 10);
+  const TRUST_PROXY_HOPS =
+    Number.isInteger(parsedTrustProxyHops) && parsedTrustProxyHops >= 0
+      ? parsedTrustProxyHops
+      : 0;
+
   return {
     PORT: parseInt(process.env.PORT || '3000', 10),
     NODE_ENV,
     MONGODB_URI,
+    TRUST_PROXY_HOPS,
     MAX_BODY_SIZE: parseInt(process.env.MAX_BODY_SIZE || '524288', 10),
     TIMESTAMP_TOLERANCE_SECONDS: parseInt(process.env.TIMESTAMP_TOLERANCE_SECONDS || '300', 10),
-    INGEST_RATE_LIMIT_MAX: parseInt(process.env.INGEST_RATE_LIMIT_MAX || '100', 10),
+    INGEST_RATE_LIMIT_MAX,
+    INGEST_IP_RATE_LIMIT_MAX,
     INGEST_RATE_LIMIT_WINDOW_MS: parseInt(process.env.INGEST_RATE_LIMIT_WINDOW_MS || '60000', 10),
     ADMIN_RATE_LIMIT_MAX: parseInt(process.env.ADMIN_RATE_LIMIT_MAX || '120', 10),
     ADMIN_RATE_LIMIT_WINDOW_MS: parseInt(process.env.ADMIN_RATE_LIMIT_WINDOW_MS || '60000', 10),

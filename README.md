@@ -178,7 +178,8 @@ Hookmend includes a unified single-process cloud entrypoint ([`start-cloud.js`](
   - Source webhook secrets (`process.env[source.secretEnvVar]`): `change-me` is treated as unconfigured (`500`) in production
   - `MONGODB_URI` & `REDIS_URL`: required (e.g., MongoDB Atlas M0 + Redis Cloud/Upstash)
   - `MONGO_MAX_POOL_SIZE=5`: caps MongoDB driver sockets per container for `512 MB` RAM safety
-  - `ADMIN_RATE_LIMIT_MAX=120`: per-IP rate limit on `/api/*` endpoints
+  - `ADMIN_RATE_LIMIT_MAX=120` & `INGEST_IP_RATE_LIMIT_MAX`: IP-scoped rate limits (`IPv6 /64`-grouped) protecting `/api/*` and `/ingest/:sourceSlug`
+  - `TRUST_PROXY_HOPS`: defaults to `0` (`X-Forwarded-For` ignored); any deployment behind a reverse proxy (including `render.yaml`, where it is set to `1`) **must** set this to the hop count so client IPs resolve accurately without allowing spoofing
   - `OUTGOING_SIGNING_SECRET`: enables outbound `x-hookmend-signature` HMAC headers on downstream deliveries
 
 ---

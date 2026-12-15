@@ -96,6 +96,18 @@ describe('buildBaselineSchema', () => {
     expect(applied).not.toContain('/nonExistentParent/child');
   });
 
+  it('ignores inherited prototype property names such as constructor during typeChanged lookup', () => {
+    const diff = {
+      added: [],
+      removed: [],
+      typeChanged: [{ path: '/constructor', from: 'string', to: 'number' }],
+    };
+    const { schema, applied, skipped } = buildBaselineSchema(BASE_SCHEMA, diff);
+    expect(skipped).toContain('/constructor');
+    expect(applied).not.toContain('/constructor');
+    expect(Object.hasOwn(schema.properties, 'constructor')).toBe(false);
+  });
+
   it('empty diff (no structural changes): returns null proposedSchema', () => {
     const diff = { added: [], removed: [], typeChanged: [] };
     const { schema } = buildBaselineSchema(BASE_SCHEMA, diff);

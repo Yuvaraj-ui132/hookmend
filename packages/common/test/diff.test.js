@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { computeStructuralDiff } from '../src/diff.js';
+import { buildBaselineSchema } from '../src/baseline.js';
+import { validatePayload } from '../src/validate.js';
 
 describe('computeStructuralDiff', () => {
   const schema = {
@@ -135,5 +137,63 @@ describe('computeStructuralDiff', () => {
     const serialized = JSON.stringify(diff);
     expect(serialized).not.toContain('SECRET');
     expect(serialized).not.toContain('TOP_SECRET_VALUE');
+  });
+
+  it('detects new constructor, toString, and hasOwnProperty fields (top-level and nested) as added and baseline accepts payload', () => {
+    const strictSchema = {
+      type: 'object',
+      required: ['event'],
+      properties: {
+        event: { type: 'string' },
+        metadata: {
+          type: 'object',
+          properties: {
+            note: { type: 'string' },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    };
+
+    const payload = {
+      event: 'payment.created',
+      constructor: 'ctor-val',
+      toString: 'str-val',
+      hasOwnProperty: 'own-val',
+      metadata: {
+        note: 'ok',
+        constructor: 'nested-ctor',
+        toString: 'nested-str',
+        hasOwnProperty: 'nested-own',
+      },
+    };
+
+    const diff = computeStructuralDiff(strictSchema, payload);
+    expect(diff.added).toContain('/constructor');
+    expect(diff.added).toContain('/toString');
+    expect(diff.added).toContain('/hasOwnProperty');
+    expect(diff.added).toContain('/metadata/constructor');
+    expect(diff.added).toContain('/metadata/toString');
+    expect(diff.added).toContain('/metadata/hasOwnProperty');
+
+    const { schema: baselineSchema } = buildBaselineSchema(strictSchema, diff);
+    expect(baselineSchema).not.toBeNull();
+    expect(validatePayload(baselineSchema, payload).valid).toBe(true);
+  });
+
+  it('reports a missing required field named "constructor" as removed', () => {
+    const reqCtorSchema = {
+      type: 'object',
+      required: ['event', 'constructor'],
+      properties: {
+        event: { type: 'string' },
+        constructor: { type: 'string' },
+      },
+    };
+
+    const payload = { event: 'payment.created' };
+    const diff = computeStructuralDiff(reqCtorSchema, payload);
+    expect(diff.removed).toContain('/constructor');
   });
 });

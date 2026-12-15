@@ -29,7 +29,12 @@ function resolveParent(schema, path) {
   let current = schema;
   for (let i = 0; i < keys.length - 1; i++) {
     const k = keys[i];
-    if (!current.properties || typeof current.properties[k] !== 'object') {
+    if (
+      !current.properties ||
+      !Object.hasOwn(current.properties, k) ||
+      typeof current.properties[k] !== 'object' ||
+      current.properties[k] === null
+    ) {
       return null;
     }
     current = current.properties[k];
@@ -77,7 +82,12 @@ export function buildBaselineSchema(baseSchema, diff) {
     }
 
     const propSchema = typeof item === 'object' && item.type ? { type: item.type } : {};
-    parent.properties[key] = propSchema;
+    Object.defineProperty(parent.properties, key, {
+      value: propSchema,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
     applied.push(path);
   }
 
@@ -110,7 +120,7 @@ export function buildBaselineSchema(baseSchema, diff) {
     }
 
     const { parent, key } = res;
-    if (!parent.properties || !parent.properties[key]) {
+    if (!parent.properties || !Object.hasOwn(parent.properties, key)) {
       skipped.push(path);
       continue;
     }

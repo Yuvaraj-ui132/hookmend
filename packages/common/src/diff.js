@@ -62,7 +62,7 @@ export function computeStructuralDiff(schema, payload, prefix = '', depth = 1) {
 
   // 1. Detect removed required fields
   for (const reqKey of required) {
-    if (!(reqKey in payload)) {
+    if (!Object.hasOwn(payload, reqKey)) {
       removed.push(`${prefix}/${reqKey}`);
     }
   }
@@ -71,7 +71,7 @@ export function computeStructuralDiff(schema, payload, prefix = '', depth = 1) {
   for (const [key, val] of Object.entries(payload)) {
     const fieldPath = `${prefix}/${key}`;
 
-    if (!(key in properties)) {
+    if (!Object.hasOwn(properties, key)) {
       added.push(fieldPath);
       continue;
     }

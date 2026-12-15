@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Worker } from 'node:worker_threads';
 import { validatePayload } from '../src/validate.js';
 
-async function runValidateInWorkerWithTimeout(schemaDoc, payload, timeoutMs = 1000) {
+async function runValidateInWorkerWithTimeout(schemaDoc, payload, timeoutMs = 5000) {
   const validateModuleUrl = new URL('../src/validate.js', import.meta.url).href;
   const workerCode = `
     import { parentPort, workerData } from 'node:worker_threads';
@@ -152,7 +152,7 @@ describe('validatePayload', () => {
       },
     };
 
-    const patOut = await runValidateInWorkerWithTimeout(patternSchema, { code: attack }, 1000);
+    const patOut = await runValidateInWorkerWithTimeout(patternSchema, { code: attack }, 5000);
     expect(patOut.result.valid).toBe(false);
     expect(patOut.elapsedMs).toBeLessThan(1000);
 
@@ -168,10 +168,10 @@ describe('validatePayload', () => {
       },
     };
 
-    const ppOut = await runValidateInWorkerWithTimeout(patternPropsSchema, { [attack]: 'value' }, 1000);
+    const ppOut = await runValidateInWorkerWithTimeout(patternPropsSchema, { [attack]: 'value' }, 5000);
     expect(ppOut.result.valid).toBe(false);
     expect(ppOut.elapsedMs).toBeLessThan(1000);
-  }, 10000);
+  }, 15000);
 
   it('common patterns (anchored, unanchored, \\d, unicode) give the same matching behavior', () => {
     const schemaDoc = {

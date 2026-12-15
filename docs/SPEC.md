@@ -109,7 +109,7 @@ Key responsibilities:
 | Ingest Rate Limiting | `express-rate-limit` at HTTP route layer | BullMQ queue-level rate limiter | Ingest rate limiting must protect Express, memory, and MongoDB Atlas connection pools before DB writes occur. Queue limiter is too late. | Requires configuring rate limiter on ingest route. |
 | Dead-Letter Queue | Worker `failed` event hook when `job.attemptsMade >= job.opts.attempts` | Separate BullMQ DLQ queue | BullMQ lacks built-in automatic dead-letter routing. Handling within `failed` event directly transitions Mongo status to `dead`, writes audit log, and sets `expireAt`. | Explicit worker event listener required. |
 | SSE Architecture & Auth | Single shared MongoDB ChangeStream watcher fanned out to connected clients; fetch-based SSE client with Bearer auth or query token. | Per-client ChangeStream; standard browser `EventSource` | Standard browser `EventSource` cannot send custom `Authorization` headers. Atlas M0 has strict connection and ChangeStream limits; 1 shared watcher protects Atlas. | Dashboard uses fetch-based streaming client (or short-lived query token) and requests token at runtime. |
-| Generic HMAC Contract | Signs `${timestamp}.${rawBody}` | Signing raw body only | Binding timestamp to raw body protects against timestamp tampering and replay attacks. Intentionally stricter than standard YouPI. | Simulator and sender must concatenate timestamp and raw body before signing. |
+| Generic HMAC Contract | Signs `${timestamp}.${deliveryId}.${rawBody}` | Signing raw body only | Binding timestamp and delivery ID to raw body protects against timestamp/delivery-ID tampering and replay attacks. Intentionally stricter than standard YouPI. | Simulator and sender must concatenate timestamp, delivery ID, and raw body before signing. |
 | Monorepo Architecture (OQ1, OQ5) | Single repo with npm workspaces (`packages/*`) | Multi-repo, polyrepo | Streamlined CI/CD, atomic cross-package commits, shared scripts. | Root `package.json` configures workspaces. |
 | Rejected Proposal Policy (OQ2) | Events stay quarantined, proposal marked `rejected`; allows re-analysis on subsequent payloads. | Mark events dead immediately | Human rejection indicates proposal was flawed, not necessarily that events are invalid garbage. | Operator can re-trigger analysis or update schema manually. |
 | Schema Proposal Editing (OQ3) | Operator can edit `proposedSchema` in dashboard; replay validation re-runs before commit. | Read-only proposals | Humans often need to fine-tune field types or nullability before applying schema fixes. | Dashboard includes JSON editor; API re-verifies schema with Ajv replay on approve. |
@@ -245,7 +245,7 @@ graph TB
 4. **Webhook Simulator (`packages/simulator`):**
    - Generates synthetically signed payment-shaped webhooks.
    - Can deterministically inject schema drift (field additions, deletions, renames, type changes).
-   - Signs `${timestamp}.${rawBody}` matching the strict `generic-hmac` contract.
+   - Signs `${timestamp}.${deliveryId}.${rawBody}` matching the strict `generic-hmac` contract.
 
 5. **Dashboard (`packages/dashboard`):**
    - Real-time monitoring UI connected via fetch-based SSE stream.
@@ -781,7 +781,7 @@ Standardized adapter error codes:
 - **Format:** `sha256=<64-hex-chars>` (hex component validated against `/^[0-9a-f]{64}$/`)
 - **Timestamp Header:** `x-gateway-timestamp` (epoch milliseconds decimal string)
 - **Delivery ID Header:** `x-gateway-delivery-id`
-- **Contract:** Signs `${timestamp}.${rawBody}` (concatenated timestamp string, dot separator, and raw body buffer). This is intentionally stricter than YouPI to guarantee replay resistance.
+- **Contract:** Signs `${timestamp}.${deliveryId}.${rawBody}` (concatenated timestamp, dot separator, delivery ID, dot separator, and raw body buffer). This is intentionally stricter than YouPI to guarantee replay resistance.
 - **Tolerance Check:** Absolute difference `Math.abs(Date.now() - timestampMs) > (TIMESTAMP_TOLERANCE_SECONDS * 1000)`. Rejects both past-stale and future timestamps with `TIMESTAMP_STALE`.
 - **Event Type:** Read from parsed body `payload.event` after verification succeeds.
 
@@ -952,7 +952,7 @@ hookmend/
 
 ### Phase 1 Tests (Strict TDD)
 1. **Unit Tests (`packages/api/test/unit/adapters.test.js`):**
-   - `generic-hmac`: Valid signature over `${timestamp}.${rawBody}`, invalid signature mismatch, non-hex signature format, wrong length hex (not 64 chars), timestamp older than 300s, timestamp in future (>300s), missing timestamp, missing delivery ID.
+   - `generic-hmac`: Valid signature over `${timestamp}.${deliveryId}.${rawBody}`, invalid signature mismatch, non-hex signature format, wrong length hex (not 64 chars), timestamp older than 300s, timestamp in future (>300s), missing timestamp, missing delivery ID.
    - `github`: Valid signature over raw body, invalid signature, non-hex format, missing `x-hub-signature-256`, missing delivery ID.
 2. **Integration Tests (`packages/api/test/integration/ingest.test.js` using mongodb-memory-server):**
    - **Happy Path:** Valid HMAC, valid JSON -> returns 200 `{ ok: true, eventId, deduplicated: false }`, status in DB is `received`, `expireAt` is null, enqueued to queue stub.
@@ -977,7 +977,7 @@ hookmend/
   - Root monorepo setup (`package.json` workspaces, engines node >=20).
   - `packages/api` Express 5 ESM server with raw-body middleware, error handler, request ID, `express-rate-limit`.
   - MongoDB connection manager with indexes on `sources` and `events` collections (compound unique on `{ sourceId, eventId }`, TTL on `expireAt`).
-  - Provider adapters: `generic-hmac` (signing `${timestamp}.${rawBody}`) and `github`.
+  - Provider adapters: `generic-hmac` (signing `${timestamp}.${deliveryId}.${rawBody}`) and `github`.
   - Queue stub implementing `enqueue(queueName, jobName, data, opts)`.
   - Ingest route `POST /ingest/:sourceSlug` and `GET /health`.
   - `packages/simulator` sending signed synthetic events with drift toggle.

@@ -49,6 +49,7 @@ export function startReconcileLoop({ db, queue, config = {}, logger = console })
  * Starts worker process and background reconciliation.
  */
 export async function startWorkerApp(overrides = {}) {
+  const parsedProcessEventAttempts = parseInt(process.env.PROCESS_EVENT_ATTEMPTS ?? '', 10);
   const config = {
     ...DEFAULT_CONFIG,
     NODE_ENV: normalizeNodeEnv(process.env.NODE_ENV),
@@ -70,7 +71,10 @@ export async function startWorkerApp(overrides = {}) {
       : DEFAULT_CONFIG.STALE_JOB_THRESHOLD_MS,
     PROCESS_EVENT_BACKOFF_BASE_MS: process.env.PROCESS_EVENT_BACKOFF_BASE_MS,
     PROCESS_EVENT_BACKOFF_MAX_MS: process.env.PROCESS_EVENT_BACKOFF_MAX_MS,
-    PROCESS_EVENT_ATTEMPTS: process.env.PROCESS_EVENT_ATTEMPTS,
+    PROCESS_EVENT_ATTEMPTS:
+      Number.isInteger(parsedProcessEventAttempts) && parsedProcessEventAttempts > 0
+        ? parsedProcessEventAttempts
+        : DEFAULT_CONFIG.PROCESS_EVENT_ATTEMPTS,
     OUTGOING_SIGNING_SECRET: process.env.OUTGOING_SIGNING_SECRET || DEFAULT_CONFIG.OUTGOING_SIGNING_SECRET,
     MONGO_MAX_POOL_SIZE: process.env.MONGO_MAX_POOL_SIZE
       ? parseInt(process.env.MONGO_MAX_POOL_SIZE, 10)
@@ -104,6 +108,7 @@ export async function startWorkerApp(overrides = {}) {
   const queue = overrides.queue || createBullQueue({
     redisUrl: config.REDIS_URL,
     prefix: config.QUEUE_PREFIX,
+    processEventAttempts: config.PROCESS_EVENT_ATTEMPTS,
   });
 
   const aiClient = overrides.aiClient || (config.ENABLE_AI ? createGeminiClient({ config, logger }) : null);

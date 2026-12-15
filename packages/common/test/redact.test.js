@@ -122,6 +122,73 @@ describe('redactSchema', () => {
     expect(str).not.toContain('actual_secret_value_12345');
     expect(str).not.toContain('secret_value_67890');
   });
+
+  it('recursively redacts object-valued additionalProperties and strips nested enum and description', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        metadata: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            description: 'Secret description inside additionalProperties',
+            enum: ['SECRET_VAL_A', 'SECRET_VAL_B'],
+            properties: {
+              tag: {
+                type: 'string',
+                description: 'Nested secret tag description',
+                enum: ['NESTED_SECRET_TAG'],
+              },
+            },
+            additionalProperties: {
+              type: 'string',
+              description: 'Deeply nested secret description',
+              enum: ['DEEP_SECRET_ENUM'],
+            },
+          },
+        },
+      },
+    };
+
+    const result = redactSchema(schema);
+    const serialized = JSON.stringify(result);
+
+    expect(result.properties.metadata.additionalProperties.type).toBe('object');
+    expect(result.properties.metadata.additionalProperties.description).toBeUndefined();
+    expect(result.properties.metadata.additionalProperties.enum).toBeUndefined();
+    expect(result.properties.metadata.additionalProperties.properties.tag.type).toBe('string');
+    expect(result.properties.metadata.additionalProperties.properties.tag.description).toBeUndefined();
+    expect(result.properties.metadata.additionalProperties.properties.tag.enum).toBeUndefined();
+    expect(result.properties.metadata.additionalProperties.additionalProperties.type).toBe('string');
+    expect(result.properties.metadata.additionalProperties.additionalProperties.description).toBeUndefined();
+    expect(result.properties.metadata.additionalProperties.additionalProperties.enum).toBeUndefined();
+    expect(serialized).not.toContain('SECRET_VAL_A');
+    expect(serialized).not.toContain('NESTED_SECRET_TAG');
+    expect(serialized).not.toContain('DEEP_SECRET_ENUM');
+    expect(serialized).not.toContain('Secret description');
+  });
+
+  it('preserves boolean additionalProperties values (true and false)', () => {
+    const schema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        strictObj: {
+          type: 'object',
+          additionalProperties: false,
+        },
+        openObj: {
+          type: 'object',
+          additionalProperties: true,
+        },
+      },
+    };
+
+    const result = redactSchema(schema);
+    expect(result.additionalProperties).toBe(false);
+    expect(result.properties.strictObj.additionalProperties).toBe(false);
+    expect(result.properties.openObj.additionalProperties).toBe(true);
+  });
 });
 
 describe('createLogger header redaction', () => {

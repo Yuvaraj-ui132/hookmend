@@ -147,12 +147,13 @@ describe('Admin REST API', () => {
       expect(res.body.items[0].headers).toBeUndefined();
     });
 
-    it('returns full event document including payload on GET /api/events/:id', async () => {
+    it('returns event document without payload or headers on GET /api/events/:id', async () => {
       const insert = await db.collection('events').insertOne({
         eventId: 'evt_full',
         eventType: 'payment.created',
         status: 'delivered',
         payload: { amount: 500 },
+        headers: { 'user-agent': 'test', 'x-secret': 'do-not-expose' },
         receivedAt: new Date(),
       });
 
@@ -162,7 +163,8 @@ describe('Admin REST API', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.eventId).toBe('evt_full');
-      expect(res.body.payload).toEqual({ amount: 500 });
+      expect(res.body.payload).toBeUndefined();
+      expect(res.body.headers).toBeUndefined();
     });
   });
 

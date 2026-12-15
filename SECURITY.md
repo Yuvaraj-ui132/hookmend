@@ -20,6 +20,11 @@ To submit a confidential report:
 
 Please avoid posting sensitive exploit details or private email/phone contact info publicly; keep all disclosure communication inside GitHub Private Vulnerability Reporting. Reports are triaged on a best-effort basis by maintainers.
 
+## Response Times
+
+- **Acknowledgement:** Maintainers aim to acknowledge private vulnerability reports within **7 days** on a best-effort basis.
+- **Remediation:** Fix timelines depend on severity and complexity; Hookmend is maintained on a best-effort basis and prioritizes active security fixes on the latest `0.4.x` release line.
+
 ## Threat Model & Implemented Controls
 
 Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untrusted downstream target URLs configured by operators, and authenticated operator access on `/api/*`. The following controls are implemented and regression-tested:

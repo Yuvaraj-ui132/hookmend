@@ -90,7 +90,7 @@ flowchart TB
 2. **Raw-Buffer Verification & Sanitization (`packages/api/src/routes/ingest.js`)**
    - `rawBodyMiddleware` reads unparsed bytes up to `MAX_BODY_SIZE` (`524288` bytes default, `413 PAYLOAD_TOO_LARGE` above).
    - Adapters (`github`, `generic-hmac`) verify signatures via `crypto.timingSafeEqual` over raw bytes **before** `JSON.parse`, checking `±TIMESTAMP_TOLERANCE_SECONDS` (`300s` default) on `generic-hmac`.
-   - `sanitizePayload` strips `__proto__`, `constructor`, and `prototype` own properties recursively and rejects payloads nested beyond `20` levels (`400 INVALID_PAYLOAD`).
+   - `sanitizePayload` strips `__proto__` own properties recursively (preserving `constructor` and `prototype` payload fields) and rejects payloads nested beyond `20` levels (`400 INVALID_PAYLOAD`).
    - Headers are allow-listed (`ALLOWED_HEADERS`); signature headers are stripped prior to storage, and `rawBodyHash` (`sha256`) records body integrity without printing payload contents to logs.
 
 3. **Persistence-First Idempotency**

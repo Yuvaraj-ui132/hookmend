@@ -45,7 +45,7 @@ Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untru
    - Search terms escape all regex metacharacters (`[.*+?^${}()|[\]\\]`) and enforce a 200-character length cap before building `$regex` filters; pagination `limit` is strictly clamped to `1..100`.
 
 5. **Prototype Pollution & Nesting Depth Limits (`packages/api/src/routes/ingest.js`)**
-   - Immediately after `JSON.parse`, `sanitizePayload` recursively strips `__proto__`, `constructor`, and `prototype` keys and rejects JSON structures exceeding `20` nesting levels with `400 INVALID_PAYLOAD`.
+   - Immediately after `JSON.parse`, `sanitizePayload` recursively strips `__proto__` keys (preserving legitimate `constructor` and `prototype` payload fields) and rejects JSON structures exceeding `20` nesting levels with `400 INVALID_PAYLOAD`.
 
 6. **HTTP Headers, Slowloris Timeouts & Rate Limiting (`packages/api/src/server.js`, `packages/api/src/main.js`)**
    - `app.disable('x-powered-by')` removes framework fingerprinting; `secureHeaders` emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` globally on `/health`, `/ingest/:sourceSlug`, and `/api/*` (with `GET /api/sse` setting `Cache-Control: no-cache`).

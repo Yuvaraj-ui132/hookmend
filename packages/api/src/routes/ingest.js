@@ -39,12 +39,12 @@ const ADAPTERS = {
   'generic-hmac': genericHmacAdapter,
 };
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DANGEROUS_KEYS = new Set(['__proto__']);
 const MAX_PAYLOAD_DEPTH = 20;
 const MAX_IDENTIFIER_LENGTH = 200;
 
 /**
- * Recursively strips prototype-pollution keys and enforces max nesting depth.
+ * Recursively strips `__proto__` keys and enforces max nesting depth.
  *
  * @param {unknown} value
  * @param {number} [depth=1]

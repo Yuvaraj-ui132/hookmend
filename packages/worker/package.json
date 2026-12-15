@@ -12,8 +12,8 @@
   "dependencies": {
     "@google/genai": "^2.30.0",
     "@hookmend/common": "*",
-    "bullmq": "^6.3.17",
-    "ioredis": "^6.0.0",
+    "bullmq": "^6.7.14",
+    "ioredis": "^6.1.1",
     "mongodb": "^7.10.0",
     "pino": "^9.5.0",
     "undici": "^7.30.2"

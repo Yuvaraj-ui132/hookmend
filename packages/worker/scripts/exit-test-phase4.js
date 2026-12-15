@@ -439,8 +439,8 @@ async function main() {
     if (!ciContent.includes('permissions:\n  contents: read')) {
       throw new Error('Scenario H: ci.yml missing least-privilege contents: read permissions');
     }
-    if (!ciContent.includes('actions/checkout@v4') || !ciContent.includes('actions/setup-node@v4')) {
-      throw new Error('Scenario H: ci.yml missing pinned v4 action versions');
+    if (!/actions\/checkout@[0-9a-f]{40}/.test(ciContent) || !/actions\/setup-node@[0-9a-f]{40}/.test(ciContent)) {
+      throw new Error('Scenario H: ci.yml missing full-SHA pinned checkout/setup-node actions');
     }
 
     const distPath = resolve(ROOT, 'packages', 'dashboard', 'dist', 'index.html');

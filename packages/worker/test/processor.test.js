@@ -580,13 +580,20 @@ describe('processEvent', () => {
       updatedAt: new Date(),
     });
 
+    let releaseFetch;
+    const otherWorkerRejected = new Promise((resolve) => {
+      releaseFetch = resolve;
+    });
     const fakeFetch = vi.fn(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await Promise.race([
+        otherWorkerRejected,
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
       return { status: 200 };
     });
     const fakeQueue = { enqueue: vi.fn() };
-    const fakeLogger1 = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const fakeLogger2 = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const fakeLogger1 = { info: vi.fn(), warn: vi.fn(() => releaseFetch()), error: vi.fn() };
+    const fakeLogger2 = { info: vi.fn(), warn: vi.fn(() => releaseFetch()), error: vi.fn() };
 
     const job1 = {
       id: `${eventId}_v0_w1`,

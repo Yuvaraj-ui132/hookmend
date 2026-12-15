@@ -59,6 +59,18 @@ export class AppError extends Error {
 export function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-vars
   const requestId = req.requestId || 'unknown';
 
+  // Handle express body-parser malformed JSON SyntaxError
+  if (
+    err.type === 'entity.parse.failed' ||
+    (err instanceof SyntaxError && (err.status === 400 || err.statusCode === 400) && 'body' in err)
+  ) {
+    return res.status(400).json({
+      error: 'INVALID_JSON',
+      message: 'Request body is not valid JSON',
+      requestId,
+    });
+  }
+
   // Handle express body-parser PayloadTooLargeError
   if (err.type === 'entity.too.large' || err.status === 413) {
     return res.status(413).json({

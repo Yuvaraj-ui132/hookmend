@@ -526,23 +526,29 @@ describe('Payload depth & prototype pollution guards + global security headers',
     expect(stored).toBeNull();
   });
 
-  it('strips __proto__, constructor, and prototype keys recursively from ingested payloads', async () => {
+  it('strips __proto__ recursively while keeping constructor and prototype fields in ingested payloads', async () => {
     const deliveryId = `proto-${Date.now()}`;
     const rawJson =
-      '{"event":"payment.created","__proto__":{"polluted":"yes"},"nested":{"constructor":{"prototype":{"pwn":true}},"prototype":{"x":1},"safe":"value"}}';
+      '{"event":"payment.created","constructor":"top-ctor","prototype":"top-proto","__proto__":{"polluted":"yes"},"nested":{"__proto__":{"deepPolluted":"yes"},"constructor":{"prototype":{"pwn":true}},"prototype":{"x":1},"safe":"value"}}';
     const headers = makeGenericHeaders(rawJson, SECRET, { deliveryId });
 
     const res = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(rawJson);
     expect(res.status).toBe(200);
     expect(({}).polluted).toBeUndefined();
+    expect(({}).deepPolluted).toBeUndefined();
 
     const doc = await db.collection('events').findOne({ eventId: deliveryId });
     expect(doc).not.toBeNull();
     expect(Object.hasOwn(doc.payload, '__proto__')).toBe(false);
-    expect(Object.hasOwn(doc.payload, 'constructor')).toBe(false);
-    expect(Object.hasOwn(doc.payload, 'prototype')).toBe(false);
-    expect(Object.hasOwn(doc.payload.nested, 'constructor')).toBe(false);
-    expect(Object.hasOwn(doc.payload.nested, 'prototype')).toBe(false);
+    expect(Object.hasOwn(doc.payload, 'constructor')).toBe(true);
+    expect(doc.payload.constructor).toBe('top-ctor');
+    expect(Object.hasOwn(doc.payload, 'prototype')).toBe(true);
+    expect(doc.payload.prototype).toBe('top-proto');
+    expect(Object.hasOwn(doc.payload.nested, '__proto__')).toBe(false);
+    expect(Object.hasOwn(doc.payload.nested, 'constructor')).toBe(true);
+    expect(doc.payload.nested.constructor).toEqual({ prototype: { pwn: true } });
+    expect(Object.hasOwn(doc.payload.nested, 'prototype')).toBe(true);
+    expect(doc.payload.nested.prototype).toEqual({ x: 1 });
     expect(doc.payload.nested.safe).toBe('value');
   });
 

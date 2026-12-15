@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import dns from 'node:dns';
 import { Agent, fetch as undiciFetch } from 'undici';
-import { isBlockedAddress, normalizeNodeEnv, signGenericHmac } from '@hookmend/common';
+import { isBlockedAddress, normalizeNodeEnv, signOutgoingHmac } from '@hookmend/common';
 
 /**
  * Computes exponential backoff: min(2^attemptsMade * baseMs, maxMs)
@@ -295,9 +295,10 @@ export async function deliverEvent({
 
   const chosenFetch = fetchImpl || undiciFetch;
   const rawJsonBody = JSON.stringify(event.payload);
+  const eventIdHeader = String(event.eventId ?? '');
   const headers = {
     'content-type': 'application/json',
-    'x-hookmend-event-id': event.eventId,
+    'x-hookmend-event-id': eventIdHeader,
     'x-hookmend-event-type': event.eventType,
     'x-hookmend-attempt': String(attempt),
   };
@@ -306,7 +307,12 @@ export async function deliverEvent({
   if (signingSecret) {
     const timestamp = String(now());
     headers['x-hookmend-timestamp'] = timestamp;
-    headers['x-hookmend-signature'] = signGenericHmac(signingSecret, timestamp, rawJsonBody);
+    headers['x-hookmend-signature'] = signOutgoingHmac(
+      signingSecret,
+      timestamp,
+      eventIdHeader,
+      rawJsonBody
+    );
   }
 
   let res;

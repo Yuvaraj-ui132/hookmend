@@ -209,4 +209,81 @@ describe('Worker fail-closed startup & MongoClient pool cap', () => {
       if (prevPool !== undefined) process.env.MONGO_MAX_POOL_SIZE = prevPool;
     }
   });
+
+  it('wires PROCESS_EVENT_ATTEMPTS from env into worker queue job options (and defaults to 5)', async () => {
+    const addCalls = [];
+    vi.doMock('bullmq', () => ({
+      Worker: class MockWorker {
+        constructor() {
+          this.on = () => this;
+          this.close = vi.fn().mockResolvedValue(undefined);
+        }
+      },
+      Queue: class MockQueue {
+        constructor(name) {
+          this.name = name;
+        }
+        async add(jobName, data, opts) {
+          addCalls.push({ queueName: this.name, jobName, data, opts });
+          return { id: 'mock-job-w1' };
+        }
+        async close() {}
+      },
+    }));
+    vi.doMock('ioredis', () => ({
+      Redis: class MockRedis {
+        constructor() {
+          this.on = () => this;
+          this.quit = vi.fn().mockResolvedValue('OK');
+          this.ping = vi.fn().mockResolvedValue('PONG');
+        }
+      },
+    }));
+
+    const prevAttempts = process.env.PROCESS_EVENT_ATTEMPTS;
+    const prevUri = process.env.MONGODB_URI;
+    const prevRedis = process.env.REDIS_URL;
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_worker_attempts';
+    process.env.REDIS_URL = 'redis://localhost:6379';
+    process.env.PROCESS_EVENT_ATTEMPTS = '2';
+
+    const emptyCursor = { limit: () => ({ toArray: async () => [] }) };
+    const fakeDb = { collection: () => ({ find: () => emptyCursor }) };
+
+    try {
+      const { startWorkerApp } = await import('../src/main.js');
+      const workerApp = await startWorkerApp({
+        db: fakeDb,
+        config: { NODE_ENV: 'test', LOG_LEVEL: 'silent', RECONCILE_INTERVAL_MS: 600000 },
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      });
+      try {
+        await workerApp.queue.enqueue('process-event', 'process-event', { eventId: 'evt_worker_att_1' });
+        expect(addCalls[0].opts.attempts).toBe(2);
+      } finally {
+        await workerApp.stop();
+      }
+
+      delete process.env.PROCESS_EVENT_ATTEMPTS;
+      addCalls.length = 0;
+      const defaultApp = await startWorkerApp({
+        db: fakeDb,
+        config: { NODE_ENV: 'test', LOG_LEVEL: 'silent', RECONCILE_INTERVAL_MS: 600000 },
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      });
+      try {
+        await defaultApp.queue.enqueue('process-event', 'process-event', { eventId: 'evt_worker_att_2' });
+        expect(addCalls[0].opts.attempts).toBe(5);
+      } finally {
+        await defaultApp.stop();
+      }
+    } finally {
+      if (prevAttempts === undefined) delete process.env.PROCESS_EVENT_ATTEMPTS;
+      else process.env.PROCESS_EVENT_ATTEMPTS = prevAttempts;
+      if (prevUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevUri;
+      if (prevRedis === undefined) delete process.env.REDIS_URL;
+      else process.env.REDIS_URL = prevRedis;
+    }
+  });
 });

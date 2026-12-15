@@ -90,7 +90,7 @@ flowchart TB
 2. **Raw-Buffer Verification & Sanitization (`packages/api/src/routes/ingest.js`)**
    - `rawBodyMiddleware` reads unparsed bytes up to `MAX_BODY_SIZE` (`524288` bytes default, `413 PAYLOAD_TOO_LARGE` above).
    - Adapters (`github`, `generic-hmac`) verify signatures via `crypto.timingSafeEqual` over raw bytes **before** `JSON.parse`, checking `±TIMESTAMP_TOLERANCE_SECONDS` (`300s` default) on `generic-hmac`.
-   - `sanitizePayload` strips `__proto__`, `constructor`, and `prototype` own properties recursively and rejects payloads nested beyond `20` levels (`400 INVALID_PAYLOAD`).
+   - `sanitizePayload` strips `__proto__` own properties recursively (preserving `constructor` and `prototype` payload fields) and rejects payloads nested beyond `20` levels (`400 INVALID_PAYLOAD`).
    - Headers are allow-listed (`ALLOWED_HEADERS`); signature headers are stripped prior to storage, and `rawBodyHash` (`sha256`) records body integrity without printing payload contents to logs.
 
 3. **Persistence-First Idempotency**
@@ -106,7 +106,7 @@ flowchart TB
 - Evaluates the payload against the active JSON Schema (`schemas` where `{ sourceId, eventType, active: true }`) compiled with Ajv (`allErrors: true`).
 - If validation passes (or no active schema is registered), `deliverEvent` sends a downstream HTTP `POST`:
   - **DNS-Pinned Delivery (`packages/worker/src/delivery.js`):** Validates the URL scheme/credentials via `validateDownstreamUrl`, resolves DNS **once** per delivery, validates every returned address against `isBlockedAddress`, pins TCP connections via `undici.Agent`, and disables redirects (`redirect: 'manual'`, classifying `3xx` as non-retryable `DOWNSTREAM_REDIRECT`).
-  - **Consumer Headers:** Emits `x-hookmend-event-id`, `x-hookmend-event-type`, and `x-hookmend-attempt`. When `OUTGOING_SIGNING_SECRET` is configured, attaches `x-hookmend-timestamp` and `x-hookmend-signature: sha256=<hex>` over `${timestamp}.${rawJsonBody}`.
+  - **Consumer Headers:** Emits `x-hookmend-event-id`, `x-hookmend-event-type`, and `x-hookmend-attempt`. When `OUTGOING_SIGNING_SECRET` is configured, attaches `x-hookmend-timestamp` and `x-hookmend-signature: sha256=<hex>` over `${timestamp}.${eventId}.${rawJsonBody}` (matching `x-hookmend-event-id`; consumers must include `x-hookmend-event-id` when verifying).
 - Retryable errors (`5xx`, `408`, `429`, network errors) follow exponential backoff (`computeBackoff`, default 5 attempts). Terminal failures and SSRF/redirect blocks transition events to `dead` with `expireAt` (`EVENT_TTL_DAYS`, default 14 days).
 
 ### Periodic Reconciliation (`reconcileOnce`)

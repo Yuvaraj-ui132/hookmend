@@ -14,8 +14,10 @@
  */
 
 import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { signOutgoingHmac } from '@hookmend/common';
 
-export function startReceiver({ port = 4001 } = {}) {
+export function startReceiver({ port = 4001, signingSecret } = {}) {
   let mode = 'ok';
   let slowDelayMs = 0;
   const stats = {};
@@ -53,12 +55,42 @@ export function startReceiver({ port = 4001 } = {}) {
 
     if (req.method === 'POST' && url.pathname === '/receive') {
       const eventId = req.headers['x-hookmend-event-id'] || 'unknown';
-      stats[eventId] = (stats[eventId] || 0) + 1;
-      totalRequests++;
 
-      // Read stream
-      req.on('data', () => {});
+      // Read raw stream bytes so optional outgoing HMAC verification hashes exact wire body
+      const chunks = [];
+      req.on('data', (chunk) => {
+        chunks.push(chunk);
+      });
       req.on('end', () => {
+        const activeSecret = signingSecret ?? process.env.OUTGOING_SIGNING_SECRET;
+        if (activeSecret) {
+          const tsHeader = req.headers['x-hookmend-timestamp'];
+          const evIdHeader = req.headers['x-hookmend-event-id'];
+          const sigHeader = req.headers['x-hookmend-signature'];
+          if (
+            typeof tsHeader !== 'string' ||
+            !tsHeader ||
+            typeof evIdHeader !== 'string' ||
+            !evIdHeader ||
+            typeof sigHeader !== 'string' ||
+            !sigHeader
+          ) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ error: 'SIGNATURE_INVALID' }));
+          }
+
+          const rawBody = Buffer.concat(chunks).toString('utf8');
+          const expected = signOutgoingHmac(activeSecret, tsHeader, evIdHeader, rawBody);
+          const actualBuf = Buffer.from(sigHeader);
+          const expectedBuf = Buffer.from(expected);
+          if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ error: 'SIGNATURE_INVALID' }));
+          }
+        }
+
+        stats[eventId] = (stats[eventId] || 0) + 1;
+        totalRequests++;
         if (mode === 'fail503') {
           res.writeHead(503, { 'content-type': 'application/json' });
           return res.end(JSON.stringify({ error: 'Service Unavailable' }));

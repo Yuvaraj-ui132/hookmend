@@ -439,6 +439,68 @@ describe('D50: Receiver slow mode', () => {
       await receiver.close();
     }
   });
+
+  it('verifies x-hookmend-signature over ${timestamp}.${eventId}.${body} when signingSecret is configured', async () => {
+    const { startReceiver } = await import('../../../simulator/src/receiver.js');
+    const crypto = await import('node:crypto');
+    const secret = 'receiver-test-signing-secret';
+    const receiver = await startReceiver({ port: 0, signingSecret: secret });
+
+    try {
+      const body = JSON.stringify({ orderId: 'ord-sig-1', amount: 100 });
+      const ts = String(Date.now());
+      const evId = 'evt-sig-verify-1';
+      const validDigest = crypto
+        .createHmac('sha256', secret)
+        .update(`${ts}.${evId}.${body}`)
+        .digest('hex');
+
+      // Legacy format without eventId must fail with 401
+      const legacyDigest = crypto
+        .createHmac('sha256', secret)
+        .update(`${ts}.${body}`)
+        .digest('hex');
+      const legacyRes = await fetch(`http://127.0.0.1:${receiver.port}/receive`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hookmend-event-id': evId,
+          'x-hookmend-timestamp': ts,
+          'x-hookmend-signature': `sha256=${legacyDigest}`,
+        },
+        body,
+      });
+      expect(legacyRes.status).toBe(401);
+
+      // Mismatched x-hookmend-event-id must fail with 401
+      const mismatchRes = await fetch(`http://127.0.0.1:${receiver.port}/receive`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hookmend-event-id': 'evt-other-id',
+          'x-hookmend-timestamp': ts,
+          'x-hookmend-signature': `sha256=${validDigest}`,
+        },
+        body,
+      });
+      expect(mismatchRes.status).toBe(401);
+
+      // Valid signature matching x-hookmend-event-id passes
+      const okRes = await fetch(`http://127.0.0.1:${receiver.port}/receive`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hookmend-event-id': evId,
+          'x-hookmend-timestamp': ts,
+          'x-hookmend-signature': `sha256=${validDigest}`,
+        },
+        body,
+      });
+      expect(okRes.status).toBe(200);
+    } finally {
+      await receiver.close();
+    }
+  });
 });
 
 describe('API Config Defaults', () => {
@@ -489,6 +551,99 @@ describe('API Config Defaults', () => {
       else process.env.MONGODB_URI = prevUri;
       if (prevToken === undefined) delete process.env.ADMIN_API_TOKEN;
       else process.env.ADMIN_API_TOKEN = prevToken;
+    }
+  });
+
+  it('wires PROCESS_EVENT_ATTEMPTS from env/config into API queue job options (and defaults to 5)', async () => {
+    vi.resetModules();
+    const addCalls = [];
+    vi.doMock('bullmq', () => ({
+      Queue: class MockQueue {
+        constructor(name) {
+          this.name = name;
+        }
+        async add(jobName, data, opts) {
+          addCalls.push({ queueName: this.name, jobName, data, opts });
+          return { id: 'mock-job-1' };
+        }
+        async close() {}
+      },
+    }));
+    vi.doMock('ioredis', () => ({
+      Redis: class MockRedis {
+        constructor() {
+          this.on = () => this;
+          this.quit = vi.fn().mockResolvedValue('OK');
+          this.ping = vi.fn().mockResolvedValue('PONG');
+        }
+      },
+    }));
+    vi.doMock('@hookmend/common', async () => {
+      const actual = await vi.importActual('@hookmend/common');
+      return {
+        ...actual,
+        createSseWatcher: () => ({
+          start: vi.fn().mockResolvedValue(undefined),
+          stop: vi.fn().mockResolvedValue(undefined),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          getStatus: () => 'unavailable',
+        }),
+      };
+    });
+
+    const prevUri = process.env.MONGODB_URI;
+    const prevToken = process.env.ADMIN_API_TOKEN;
+    const prevAttempts = process.env.PROCESS_EVENT_ATTEMPTS;
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_attempts_test';
+    process.env.ADMIN_API_TOKEN = 'test-attempts-admin-token-24chars';
+    process.env.PROCESS_EVENT_ATTEMPTS = '2';
+
+    const fakeDb = { collection: () => ({}), command: vi.fn().mockResolvedValue({ ok: 1 }) };
+
+    try {
+      const { startApiApp } = await import('../../src/main.js');
+      const instance = await startApiApp({
+        db: fakeDb,
+        config: { PORT: 0, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
+      });
+      try {
+        expect(instance.config.PROCESS_EVENT_ATTEMPTS).toBe(2);
+        await instance.queue.enqueue('process-event', 'process-event', { eventId: 'evt_api_att_1' });
+        const added = addCalls.find((c) => c.queueName === 'process-event');
+        expect(added).toBeDefined();
+        expect(added.opts.attempts).toBe(2);
+      } finally {
+        await instance.stop();
+      }
+
+      delete process.env.PROCESS_EVENT_ATTEMPTS;
+      addCalls.length = 0;
+      const defaultInstance = await startApiApp({
+        db: fakeDb,
+        config: { PORT: 0, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
+      });
+      try {
+        expect(defaultInstance.config.PROCESS_EVENT_ATTEMPTS).toBe(5);
+        await defaultInstance.queue.enqueue('process-event', 'process-event', { eventId: 'evt_api_att_2' });
+        const addedDefault = addCalls.find((c) => c.queueName === 'process-event');
+        expect(addedDefault).toBeDefined();
+        expect(addedDefault.opts.attempts).toBe(5);
+      } finally {
+        await defaultInstance.stop();
+      }
+    } finally {
+      vi.doUnmock('bullmq');
+      vi.doUnmock('ioredis');
+      vi.doUnmock('@hookmend/common');
+      vi.restoreAllMocks();
+      vi.resetModules();
+      if (prevUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevUri;
+      if (prevToken === undefined) delete process.env.ADMIN_API_TOKEN;
+      else process.env.ADMIN_API_TOKEN = prevToken;
+      if (prevAttempts === undefined) delete process.env.PROCESS_EVENT_ATTEMPTS;
+      else process.env.PROCESS_EVENT_ATTEMPTS = prevAttempts;
     }
   });
 

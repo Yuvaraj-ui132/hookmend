@@ -354,5 +354,17 @@ describe('Admin REST API', () => {
       expect(schemaRes.status).toBe(400);
       expect(schemaRes.body.error).toBe('INVALID_PAYLOAD');
     });
+
+    it('returns 400 INVALID_JSON when malformed JSON is sent to /api', async () => {
+      const res = await request
+        .post('/api/sources')
+        .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
+        .set('Content-Type', 'application/json')
+        .send('{"slug": "broken",');
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('INVALID_JSON');
+      expect(res.body.requestId).toBeTruthy();
+    });
   });
 });

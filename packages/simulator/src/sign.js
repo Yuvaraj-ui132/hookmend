@@ -4,7 +4,7 @@
  */
 
 // Re-export from common — both the legacy boolean-drift form and the new preset form
-export { signGenericHmac } from '@hookmend/common';
+export { signGenericHmac, signOutgoingHmac } from '@hookmend/common';
 
 import { buildPaymentEvent as _buildPaymentEvent } from '@hookmend/common';
 

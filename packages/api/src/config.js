@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizeNodeEnv } from '@hookmend/common';
+import { DEFAULT_CONFIG, normalizeNodeEnv } from '@hookmend/common';
 
 const rootPkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../package.json');
 const APP_VERSION = JSON.parse(readFileSync(rootPkgPath, 'utf8')).version;
@@ -46,6 +46,12 @@ function getConfig() {
       ? parsedTrustProxyHops
       : 0;
 
+  const parsedProcessEventAttempts = parseInt(process.env.PROCESS_EVENT_ATTEMPTS ?? '', 10);
+  const PROCESS_EVENT_ATTEMPTS =
+    Number.isInteger(parsedProcessEventAttempts) && parsedProcessEventAttempts > 0
+      ? parsedProcessEventAttempts
+      : DEFAULT_CONFIG.PROCESS_EVENT_ATTEMPTS;
+
   return {
     PORT: parseInt(process.env.PORT || '3000', 10),
     NODE_ENV,
@@ -65,6 +71,7 @@ function getConfig() {
     VERSION: APP_VERSION,
     REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
     QUEUE_PREFIX: process.env.QUEUE_PREFIX || 'hookmend',
+    PROCESS_EVENT_ATTEMPTS,
     ADMIN_API_TOKEN,
     DOWNSTREAM_TIMEOUT_MS: parseInt(process.env.DOWNSTREAM_TIMEOUT_MS || '10000', 10),
     ENABLE_AI: process.env.ENABLE_AI === 'true',

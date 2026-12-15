@@ -13,7 +13,7 @@ export { redactSchema } from './redact.js';
 export { validateAiOutput } from './containment.js';
 export { changeToSseEvent } from './sse.js';
 export { validateDownstreamUrl, isBlockedAddress } from './downstreamUrl.js';
-export { buildPaymentEvent, signGenericHmac } from './simulator.js';
+export { buildPaymentEvent, signGenericHmac, signOutgoingHmac } from './simulator.js';
 export { createSseWatcher } from './sseWatcher.js';
 
 import logger from './logger.js';

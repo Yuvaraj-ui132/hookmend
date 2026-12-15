@@ -32,7 +32,7 @@ Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untru
    - Secret environment variable names and values are never echoed in error responses or logs.
 
 2. **Outbound Downstream Signing (`packages/worker/src/delivery.js`)**
-   - When `OUTGOING_SIGNING_SECRET` is configured, every outbound downstream `POST` carries `x-hookmend-timestamp` (epoch ms) and `x-hookmend-signature: sha256=<hex>` (`HMAC-SHA256` over `${timestamp}.${rawJsonBody}`).
+   - When `OUTGOING_SIGNING_SECRET` is configured, every outbound downstream `POST` carries `x-hookmend-timestamp` (epoch ms), `x-hookmend-event-id`, and `x-hookmend-signature: sha256=<hex>` (`HMAC-SHA256` over `${timestamp}.${eventId}.${rawJsonBody}` using the exact value in `x-hookmend-event-id`). Consumers must verify signatures against `${timestamp}.${eventId}.${rawBody}` (updated from legacy `${timestamp}.${rawBody}`).
 
 3. **SSRF & Redirect Protection (`packages/common/src/downstreamUrl.js`, `packages/worker/src/delivery.js`)**
    - URL scheme (`http:`/`https:` only), embedded credentials rejection, hostname blocklist (`metadata.google.internal`, `0.0.0.0`), and `169.254.0.0/16` link-local metadata filtering run both at registration (`POST`/`PATCH /api/sources`) and at delivery time.
@@ -45,7 +45,7 @@ Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untru
    - Search terms escape all regex metacharacters (`[.*+?^${}()|[\]\\]`) and enforce a 200-character length cap before building `$regex` filters; pagination `limit` is strictly clamped to `1..100`.
 
 5. **Prototype Pollution & Nesting Depth Limits (`packages/api/src/routes/ingest.js`)**
-   - Immediately after `JSON.parse`, `sanitizePayload` recursively strips `__proto__`, `constructor`, and `prototype` keys and rejects JSON structures exceeding `20` nesting levels with `400 INVALID_PAYLOAD`.
+   - Immediately after `JSON.parse`, `sanitizePayload` recursively strips `__proto__` keys (preserving legitimate `constructor` and `prototype` payload fields) and rejects JSON structures exceeding `20` nesting levels with `400 INVALID_PAYLOAD`.
 
 6. **HTTP Headers, Slowloris Timeouts & Rate Limiting (`packages/api/src/server.js`, `packages/api/src/main.js`)**
    - `app.disable('x-powered-by')` removes framework fingerprinting; `secureHeaders` emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` globally on `/health`, `/ingest/:sourceSlug`, and `/api/*` (with `GET /api/sse` setting `Cache-Control: no-cache`).

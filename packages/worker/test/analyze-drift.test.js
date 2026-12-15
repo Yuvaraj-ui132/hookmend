@@ -4,7 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ObjectId } from 'mongodb';
-import { analyzeDrift } from '../src/analyze-drift/worker.js';
+import { analyzeDrift, isAiSchemaAtLeastAsStrict } from '../src/analyze-drift/worker.js';
 import { createGeminiClient, DEFAULT_GEMINI_MODEL } from '../src/ai/gemini.js';
 
 const BASE_SCHEMA_DOC = {
@@ -611,5 +611,118 @@ describe('analyzeDrift AI schema strength guard against baseline', () => {
     expect(pStrict.aiUsed).toBe(true);
     expect(pStrict.aiFailureReason).toBeUndefined();
     expect(pStrict.proposedSchema).toEqual(stricter);
+  });
+
+  it('rejects AI schema that alters or drops combinatorial, conditional, or structural baseline keywords at top or nested levels', () => {
+    const keywordCases = [
+      { key: 'anyOf', base: { anyOf: [{ type: 'string' }, { type: 'number' }] }, altered: { anyOf: [{ type: 'string' }, { type: 'boolean' }] } },
+      { key: 'oneOf', base: { oneOf: [{ minimum: 0 }, { maximum: -1 }] }, altered: { oneOf: [{ minimum: -10 }] } },
+      { key: 'allOf', base: { allOf: [{ type: 'object' }, { required: ['a'] }] }, altered: { allOf: [{ type: 'object' }] } },
+      { key: 'not', base: { not: { type: 'null' } }, altered: { not: { type: 'boolean' } } },
+      { key: 'if', base: { if: { properties: { kind: { const: 'a' } } }, then: { required: ['a'] } }, altered: { if: { properties: { kind: { const: 'b' } } }, then: { required: ['a'] } } },
+      { key: 'then', base: { if: { required: ['x'] }, then: { required: ['y'] } }, altered: { if: { required: ['x'] }, then: { required: ['z'] } } },
+      { key: 'else', base: { if: { required: ['x'] }, then: { required: ['y'] }, else: { required: ['z'] } }, altered: { if: { required: ['x'] }, then: { required: ['y'] }, else: {} } },
+      { key: 'uniqueItems', base: { type: 'array', uniqueItems: true }, altered: { type: 'array', uniqueItems: false } },
+      { key: 'multipleOf', base: { type: 'number', multipleOf: 5 }, altered: { type: 'number', multipleOf: 1 } },
+      { key: 'contains', base: { type: 'array', contains: { type: 'string' } }, altered: { type: 'array', contains: { type: 'number' } } },
+      { key: 'propertyNames', base: { type: 'object', propertyNames: { pattern: '^[a-z]+$' } }, altered: { type: 'object', propertyNames: { pattern: '.*' } } },
+      { key: 'patternProperties', base: { type: 'object', patternProperties: { '^S_': { type: 'string' } } }, altered: { type: 'object', patternProperties: { '^S_': {} } } },
+      { key: 'dependencies', base: { type: 'object', dependencies: { credit_card: ['billing_address'] } }, altered: { type: 'object', dependencies: { credit_card: [] } } },
+    ];
+
+    for (const tc of keywordCases) {
+      // Top-level omission and alteration
+      const droppedTop = {};
+      expect(isAiSchemaAtLeastAsStrict(tc.base, droppedTop), `dropped top-level ${tc.key}`).toBe(false);
+      expect(isAiSchemaAtLeastAsStrict(tc.base, tc.altered), `altered top-level ${tc.key}`).toBe(false);
+      expect(isAiSchemaAtLeastAsStrict(tc.base, JSON.parse(JSON.stringify(tc.base))), `equal top-level ${tc.key}`).toBe(true);
+
+      // Nested inside properties, items, and additionalProperties
+      const nestedBase = {
+        type: 'object',
+        properties: {
+          field: JSON.parse(JSON.stringify(tc.base)),
+          list: { type: 'array', items: JSON.parse(JSON.stringify(tc.base)) },
+          map: { type: 'object', additionalProperties: JSON.parse(JSON.stringify(tc.base)) },
+        },
+      };
+
+      const alteredProp = JSON.parse(JSON.stringify(nestedBase));
+      alteredProp.properties.field = tc.altered;
+      expect(isAiSchemaAtLeastAsStrict(nestedBase, alteredProp), `altered nested property ${tc.key}`).toBe(false);
+
+      const alteredItems = JSON.parse(JSON.stringify(nestedBase));
+      alteredItems.properties.list.items = tc.altered;
+      expect(isAiSchemaAtLeastAsStrict(nestedBase, alteredItems), `altered nested items ${tc.key}`).toBe(false);
+
+      const alteredAdditional = JSON.parse(JSON.stringify(nestedBase));
+      alteredAdditional.properties.map.additionalProperties = tc.altered;
+      expect(isAiSchemaAtLeastAsStrict(nestedBase, alteredAdditional), `altered nested additionalProperties ${tc.key}`).toBe(false);
+
+      expect(isAiSchemaAtLeastAsStrict(nestedBase, JSON.parse(JSON.stringify(nestedBase))), `equal nested ${tc.key}`).toBe(true);
+    }
+  });
+
+  it('rejects AI schema via analyzeDrift when a baseline keyword like patternProperties or uniqueItems is dropped', async () => {
+    const baseSchemaWithKeywords = {
+      _id: 'schema_kw_1',
+      version: 1,
+      active: true,
+      schema: {
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        required: ['event', 'orderId'],
+        properties: {
+          event: { type: 'string' },
+          orderId: { type: 'string' },
+          tags: { type: 'array', uniqueItems: true, items: { type: 'string' } },
+          ext: { type: 'object', patternProperties: { '^x_': { type: 'string' } } },
+        },
+      },
+    };
+    const driftedEvent = makeQuarantinedEvent({
+      payload: {
+        event: 'payment.created',
+        orderId: 'ord_1',
+        currency: 'INR',
+        tags: ['a'],
+        ext: { x_id: '123' },
+      },
+    });
+    const db = makeDb({ events: [driftedEvent], schema: baseSchemaWithKeywords });
+    const fakeAiClient = {
+      generate: vi.fn(async () => ({
+        proposedSchemaJson: JSON.stringify({
+          $schema: 'http://json-schema.org/draft-07/schema#',
+          type: 'object',
+          required: ['event', 'orderId'],
+          properties: {
+            event: { type: 'string' },
+            orderId: { type: 'string' },
+            currency: { type: 'string' },
+            tags: { type: 'array', items: { type: 'string' } }, // dropped uniqueItems
+            ext: { type: 'object' }, // dropped patternProperties
+          },
+        }),
+        fieldMappings: [],
+        confidence: 0.9,
+        rationale: 'Updated schema.',
+      })),
+    };
+
+    await analyzeDrift({
+      job: makeJob(),
+      db,
+      deps: {
+        queue: makeQueue(),
+        aiClient: fakeAiClient,
+        now: () => new Date(),
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        config: { ENABLE_AI: true, GEMINI_RPD_LIMIT: 100 },
+      },
+    });
+
+    expect(db._proposals[0].aiUsed).toBe(false);
+    expect(db._proposals[0].aiFailureReason).toBe('AI_SCHEMA_WEAKER_THAN_BASELINE');
   });
 });

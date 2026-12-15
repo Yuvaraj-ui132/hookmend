@@ -26,6 +26,19 @@ const UNCHANGED_RULE_KEYS = [
   'maxItems',
   'minProperties',
   'maxProperties',
+  'uniqueItems',
+  'multipleOf',
+  'anyOf',
+  'oneOf',
+  'allOf',
+  'not',
+  'if',
+  'then',
+  'else',
+  'contains',
+  'propertyNames',
+  'patternProperties',
+  'dependencies',
 ];
 
 function isPlainObject(val) {
@@ -118,7 +131,11 @@ function checkNodeNotWeaker(base, cand) {
   }
 
   for (const key of UNCHANGED_RULE_KEYS) {
-    if (base[key] !== undefined && cand[key] !== base[key]) {
+    if (
+      Object.prototype.hasOwnProperty.call(base, key) &&
+      base[key] !== undefined &&
+      (!Object.prototype.hasOwnProperty.call(cand, key) || !deepEqual(base[key], cand[key]))
+    ) {
       return false;
     }
   }

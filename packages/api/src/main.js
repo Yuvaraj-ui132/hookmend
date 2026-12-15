@@ -29,6 +29,7 @@ export async function startApiApp(overrides = {}) {
   const queue = overrides.queue || createBullQueue({
     redisUrl: config.REDIS_URL,
     prefix: config.QUEUE_PREFIX,
+    processEventAttempts: config.PROCESS_EVENT_ATTEMPTS,
   });
 
   // Start SSE change stream watcher (D36)

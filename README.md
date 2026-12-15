@@ -79,7 +79,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for collection indexes, state t
 - **Optional Outgoing Consumer Signing:** Setting `OUTGOING_SIGNING_SECRET` signs every downstream `POST` with `x-hookmend-timestamp` and `x-hookmend-signature: sha256=<hex>` over `${timestamp}.${rawJsonBody}`, alongside `x-hookmend-event-id` for consumer idempotency.
 - **NoSQL, ReDoS, Prototype & Slowloris Hardening:** Rejects operator/bracketed query keys (`?status[$ne]=...` -> `400 INVALID_QUERY`), validates body filter strings, escapes `$regex` search metacharacters (`200`-char cap), clamps pagination limits to `1..100`, strips `__proto__`/`constructor`/`prototype` keys with a `20`-level JSON nesting limit (`400 INVALID_PAYLOAD`), evaluates JSON Schema `pattern` and `patternProperties` in linear time via `re2js` ([`createAjv`](packages/common/src/ajv.js)), disables `x-powered-by`, enforces global `secureHeaders`, and sets `headersTimeout = 15000ms` / `requestTimeout = 30000ms`.
   - *Schema regex limitation:* Because schemas use linear-time `re2js` without falling back to `RegExp`, unsupported features (lookaheads `(?=...)`/`(?!...)`, lookbehinds, backreferences `\1`/`\k<name>`) are rejected with `400 INVALID_SCHEMA` at schema creation/edit time and in AI proposal containment.
-- **PII-Redacted Schema-Drift Proposals:** Structural diffs (`diff.js`), deterministic baselines (`baseline.js`), and optional Gemini proposals (`redactSchema` strips enums, examples, defaults, and all payload values) evaluate against up to `1,000` quarantined events (`replayEvents`) before transactional human activation.
+- **PII-Redacted Schema-Drift Proposals:** Structural diffs (`diff.js`), deterministic baselines (`baseline.js`), and optional Gemini proposals (`redactSchema` recursively strips enums, descriptions, examples, defaults, and non-structural keys including inside object-valued `additionalProperties`, sending only structural diff paths and schema **field names**—never payload values—to AI when `ENABLE_AI=true`) evaluate against up to `1,000` quarantined events (`replayEvents`) before transactional human activation. Quarantined events (with their payloads) are kept in MongoDB without TTL expiry until handled.
 
 ---
 
@@ -153,8 +153,8 @@ Docker-backed phased integration (`npm run exit-test:phase1`..`phase4`), chaos f
 | `GET /health` | Public | Cached (`HEALTH_CACHE_MS=2000ms`) MongoDB, Redis, SSE status, and service version probe. |
 | `POST /ingest/:sourceSlug` | Adapter HMAC | Raw-body HMAC verification, depth/prototype sanitization, Mongo dedup insert, BullMQ enqueue. |
 | `GET /api/sources`, `POST`, `PATCH`, `DELETE` | Bearer Admin | Manage webhook sources with URL SSRF checks (secrets never exposed). |
-| `GET /api/events`, `GET /api/events/:id`, `GET /api/events/:id/raw-hash`, `POST /api/events/:id/requeue` | Bearer Admin | Filterable/escaped-search event metadata, integrity hashes, and manual dead/failed requeue. |
-| `GET /api/quarantine` | Bearer Admin | Aggregate quarantined events grouped by canonical `driftFingerprint`. |
+| `GET /api/events`, `GET /api/events/:id`, `GET /api/events/:id/raw-hash`, `POST /api/events/:id/requeue` | Bearer Admin | Filterable/escaped-search event metadata (`payload` and `headers` omitted), integrity hashes, and manual dead/failed requeue. |
+| `GET /api/quarantine` | Bearer Admin | Aggregate quarantined events grouped by canonical `driftFingerprint` (metadata only, no payload samples). |
 | `GET /api/proposals`, `GET /:id`, `PATCH /:id`, `POST /:id/approve`, `POST /:id/reject`, `POST /reanalyze` | Bearer Admin | Inspect value-free diffs, edit candidate schemas, replay quarantined events, approve/reject repairs. |
 | `GET /api/schemas`, `POST /api/schemas`, `GET /api/sse`, `GET /api/stats`, `GET /api/audit`, `POST /api/simulate` | Bearer Admin | Schema contract inspection, live ChangeStream SSE stream, aggregated stats, audit trail, simulator dispatch. |
 
@@ -163,7 +163,7 @@ Docker-backed phased integration (`npm run exit-test:phase1`..`phase4`), chaos f
 Built with React 18, Vite 5, and React Router 7 across 9 views (`Overview`, `Live Feed`, `Status`, `Quarantine`, `Proposals`, `Sources`, `Schemas`, `Simulator`, and `Guided Demo`):
 
 - **Dummy Money Transfer Demo & Repair Inspector (`/demo`):** A split-screen interactive walkthrough dispatching synthetic `sim-payments` webhook presets (`none`, `add_currency`, `amount_string`, `remove_utr`, `all`) on the left while live-inspecting quarantined drift diffs, redacted Gemini AI / deterministic repair rationale, replay pass/fail counts, and one-click transactional approval + redelivery on the right.
-- Raw webhook payload values and signing secrets are redacted across all logs, SSE streams, and dashboard views (`zeroPayloadRedaction.test.jsx`).
+- Raw webhook `payload` values, `headers`, and signing secrets are excluded from `/api/events`, `/api/events/:id`, `/api/quarantine`, logs, SSE streams, and dashboard views (`zeroPayloadRedaction.test.jsx`). Quarantined events (with payloads) remain stored in MongoDB until handled, and when `ENABLE_AI=true`, only structural schema **field names** and diff paths—never payload values—are sent to Gemini.
 
 ---
 

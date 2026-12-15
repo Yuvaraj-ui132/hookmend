@@ -99,7 +99,6 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
             count: { $sum: 1 },
             firstSeen: { $min: '$receivedAt' },
             lastSeen: { $max: '$receivedAt' },
-            samplePayload: { $first: '$payload' },
             proposalId: { $first: '$proposalId' },
           },
         },
@@ -112,7 +111,6 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
             count: 1,
             firstSeen: 1,
             lastSeen: 1,
-            samplePayload: 1,
             proposalId: 1,
           },
         },
@@ -678,7 +676,9 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   router.get('/events/:id', async (req, res, next) => {
     try {
       const _id = parseObjectId(req.params.id);
-      const event = await db.collection('events').findOne({ _id });
+      const event = await db
+        .collection('events')
+        .findOne({ _id }, { projection: { payload: 0, headers: 0 } });
       if (!event) {
         throw new AppError('NOT_FOUND', 'Event not found', 404);
       }

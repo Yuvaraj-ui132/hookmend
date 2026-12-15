@@ -55,7 +55,9 @@ Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untru
 
 7. **Zero-Payload Privacy & Log Redaction (`packages/common/src/logger.js`, `packages/common/src/redact.js`)**
    - Pino logs strip `authorization`, `x-gateway-signature`, `x-hub-signature-256`, and `x-hookmend-signature` on both `req.headers` and `headers`.
-   - Raw webhook payloads are excluded from list endpoints (`/api/events` projection `{ payload: 0, headers: 0 }`), SSE ChangeStream projections, operator UI screens, and Gemini schema repair prompts (`redactSchema` keep-list).
+   - Raw webhook `payload` and `headers` are excluded from both `/api/events` and `/api/events/:id` (`{ payload: 0, headers: 0 }`), from `/api/quarantine` (no `samplePayload`), from SSE ChangeStream projections (`{ payload: 0, headers: 0, rawBodyHash: 0 }`), and from operator UI screens.
+   - When `ENABLE_AI=true`, `redactSchema` recursively strips `enum`, `const`, `default`, `examples`, `description`, `title`, and non-structural metadata (including inside object-valued `additionalProperties`) while preserving structural keywords. Only structural diff metadata and **field names** (never payload values) are sent to Gemini.
+   - In MongoDB, quarantined events (with their stored payloads) have no TTL expiration (`expireAt`) and are kept until handled (for example, approved and delivered, or marked `dead` where `EVENT_TTL_DAYS` applies).
 
 ## Experimental Scope Notice
 

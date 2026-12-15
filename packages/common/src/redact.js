@@ -47,6 +47,12 @@ export function redactSchema(schema) {
       } else {
         result.items = val;
       }
+    } else if (key === 'additionalProperties') {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        result.additionalProperties = redactSchema(val);
+      } else {
+        result.additionalProperties = val;
+      }
     } else if (['anyOf', 'oneOf', 'allOf'].includes(key) && Array.isArray(val)) {
       result[key] = val.map(redactSchema);
     } else if (key === 'required' && Array.isArray(val)) {

@@ -189,6 +189,33 @@ describe('GET /api/quarantine', () => {
       expect(res.body[0]).toHaveProperty('driftFingerprint');
     }
   });
+
+  it('does not return samplePayload, payload, or headers in quarantine groups', async () => {
+    await db.collection('events').insertOne({
+      eventId: 'evt_q_sensitive_1',
+      sourceId,
+      eventType: 'payment.created',
+      status: 'quarantined',
+      driftFingerprint: DRIFT_FINGERPRINT,
+      schemaVersion: 1,
+      payload: { secretToken: 'sensitive-customer-data', amount: 999 },
+      headers: { 'x-customer-auth': 'secret-header-value' },
+      receivedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      requeueSeq: 0,
+    });
+
+    const res = await request(app).get('/api/quarantine').set(AUTH);
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBe(1);
+    expect(res.body[0].samplePayload).toBeUndefined();
+    expect(res.body[0].payload).toBeUndefined();
+    expect(res.body[0].headers).toBeUndefined();
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain('sensitive-customer-data');
+    expect(serialized).not.toContain('secret-header-value');
+  });
 });
 
 describe('GET /api/proposals', () => {

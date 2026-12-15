@@ -1,6 +1,6 @@
 # Hookmend
 
-A self-healing, replay-safe webhook ingestion and delivery gateway built on Node.js, Express 5, MongoDB 7, and Redis/BullMQ. Hookmend verifies unparsed payloads, deduplicates at-least-once deliveries, prevents SSRF and NoSQL/prototype abuse, recovers lost Redis state automatically, and quarantines unexpected payload drift for PII-redacted schema repair.
+A security-hardened and tested, self-healing, replay-safe webhook ingestion and delivery gateway built on Node.js, Express 5, MongoDB 7, and Redis/BullMQ. Hookmend verifies unparsed payloads, deduplicates at-least-once deliveries, prevents SSRF and NoSQL/prototype abuse, recovers lost Redis state automatically, and quarantines unexpected payload drift for PII-redacted schema repair.
 
 [![CI](https://github.com/Yuvaraj-ui132/hookmend/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuvaraj-ui132/hookmend/actions/workflows/ci.yml)
 [![Node.js >= 20.19](https://img.shields.io/badge/Node.js-%3E%3D20.19-339933.svg)](package.json)
@@ -130,7 +130,7 @@ Open [http://localhost:5173](http://localhost:5173) and sign in with `ADMIN_API_
 ### 3. Verify Test Suite, Build & Audit Gate
 
 ```bash
-# Run all 401 unit, integration, and dashboard tests across 34 files (no Docker required)
+# Run all 472 unit, integration, and dashboard tests across 36 files
 npm test
 
 # Build the production React dashboard bundle

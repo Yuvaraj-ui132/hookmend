@@ -12,7 +12,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 
 /**
  * Signs `${timestamp}.${deliveryId}.${rawBodyString}` (or `${timestamp}.${rawBodyString}`
- * when `deliveryId` is omitted, such as outgoing receiver webhooks) using HMAC-SHA256.
+ * when `deliveryId` is omitted) using HMAC-SHA256.
  * @param {string} secret
  * @param {string|number} timestamp - ms epoch
  * @param {string} rawBodyString - JSON string of the body
@@ -24,6 +24,22 @@ export function signGenericHmac(secret, timestamp, rawBodyString, deliveryId = n
     deliveryId !== null && deliveryId !== undefined && deliveryId !== ''
       ? `${timestamp}.${deliveryId}.${rawBodyString}`
       : `${timestamp}.${rawBodyString}`;
+  const hex = createHmac('sha256', secret).update(signingInput).digest('hex');
+  return `sha256=${hex}`;
+}
+
+/**
+ * Signs outgoing downstream webhook deliveries as `sha256=<hex>` over
+ * `${timestamp}.${eventId}.${rawBodyString}` using the exact `x-hookmend-event-id` value.
+ *
+ * @param {string} secret
+ * @param {string|number} timestamp - ms epoch
+ * @param {string} eventId - value sent in `x-hookmend-event-id`
+ * @param {string} rawBodyString - exact JSON request body string
+ * @returns {string} "sha256=<hex>"
+ */
+export function signOutgoingHmac(secret, timestamp, eventId, rawBodyString) {
+  const signingInput = `${timestamp}.${eventId}.${rawBodyString}`;
   const hex = createHmac('sha256', secret).update(signingInput).digest('hex');
   return `sha256=${hex}`;
 }

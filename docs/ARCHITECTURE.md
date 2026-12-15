@@ -106,7 +106,7 @@ flowchart TB
 - Evaluates the payload against the active JSON Schema (`schemas` where `{ sourceId, eventType, active: true }`) compiled with Ajv (`allErrors: true`).
 - If validation passes (or no active schema is registered), `deliverEvent` sends a downstream HTTP `POST`:
   - **DNS-Pinned Delivery (`packages/worker/src/delivery.js`):** Validates the URL scheme/credentials via `validateDownstreamUrl`, resolves DNS **once** per delivery, validates every returned address against `isBlockedAddress`, pins TCP connections via `undici.Agent`, and disables redirects (`redirect: 'manual'`, classifying `3xx` as non-retryable `DOWNSTREAM_REDIRECT`).
-  - **Consumer Headers:** Emits `x-hookmend-event-id`, `x-hookmend-event-type`, and `x-hookmend-attempt`. When `OUTGOING_SIGNING_SECRET` is configured, attaches `x-hookmend-timestamp` and `x-hookmend-signature: sha256=<hex>` over `${timestamp}.${rawJsonBody}`.
+  - **Consumer Headers:** Emits `x-hookmend-event-id`, `x-hookmend-event-type`, and `x-hookmend-attempt`. When `OUTGOING_SIGNING_SECRET` is configured, attaches `x-hookmend-timestamp` and `x-hookmend-signature: sha256=<hex>` over `${timestamp}.${eventId}.${rawJsonBody}` (matching `x-hookmend-event-id`; consumers must include `x-hookmend-event-id` when verifying).
 - Retryable errors (`5xx`, `408`, `429`, network errors) follow exponential backoff (`computeBackoff`, default 5 attempts). Terminal failures and SSRF/redirect blocks transition events to `dead` with `expireAt` (`EVENT_TTL_DAYS`, default 14 days).
 
 ### Periodic Reconciliation (`reconcileOnce`)

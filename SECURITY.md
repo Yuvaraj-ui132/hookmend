@@ -32,7 +32,7 @@ Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untru
    - Secret environment variable names and values are never echoed in error responses or logs.
 
 2. **Outbound Downstream Signing (`packages/worker/src/delivery.js`)**
-   - When `OUTGOING_SIGNING_SECRET` is configured, every outbound downstream `POST` carries `x-hookmend-timestamp` (epoch ms) and `x-hookmend-signature: sha256=<hex>` (`HMAC-SHA256` over `${timestamp}.${rawJsonBody}`).
+   - When `OUTGOING_SIGNING_SECRET` is configured, every outbound downstream `POST` carries `x-hookmend-timestamp` (epoch ms), `x-hookmend-event-id`, and `x-hookmend-signature: sha256=<hex>` (`HMAC-SHA256` over `${timestamp}.${eventId}.${rawJsonBody}` using the exact value in `x-hookmend-event-id`). Consumers must verify signatures against `${timestamp}.${eventId}.${rawBody}` (updated from legacy `${timestamp}.${rawBody}`).
 
 3. **SSRF & Redirect Protection (`packages/common/src/downstreamUrl.js`, `packages/worker/src/delivery.js`)**
    - URL scheme (`http:`/`https:` only), embedded credentials rejection, hostname blocklist (`metadata.google.internal`, `0.0.0.0`), and `169.254.0.0/16` link-local metadata filtering run both at registration (`POST`/`PATCH /api/sources`) and at delivery time.

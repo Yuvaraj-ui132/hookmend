@@ -397,7 +397,7 @@ describe('deliverEvent', () => {
       expect(sentHeaders['x-hookmend-timestamp']).toBeUndefined();
     });
 
-    it('attaches x-hookmend-timestamp and valid sha256 x-hookmend-signature when OUTGOING_SIGNING_SECRET is configured', async () => {
+    it('attaches x-hookmend-timestamp and valid sha256 x-hookmend-signature covering x-hookmend-event-id when OUTGOING_SIGNING_SECRET is configured', async () => {
       const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
       const secret = 'super-secret-outgoing-key';
       const fixedNow = 1796130000123;
@@ -415,10 +415,11 @@ describe('deliverEvent', () => {
       const expectedBody = JSON.stringify(event.payload);
       const expectedDigest = crypto
         .createHmac('sha256', secret)
-        .update(`${fixedNow}.${expectedBody}`)
+        .update(`${fixedNow}.${event.eventId}.${expectedBody}`)
         .digest('hex');
 
       expect(fetchOpts.body).toBe(expectedBody);
+      expect(fetchOpts.headers['x-hookmend-event-id']).toBe(event.eventId);
       expect(fetchOpts.headers['x-hookmend-timestamp']).toBe(String(fixedNow));
       expect(fetchOpts.headers['x-hookmend-signature']).toBe(`sha256=${expectedDigest}`);
     });

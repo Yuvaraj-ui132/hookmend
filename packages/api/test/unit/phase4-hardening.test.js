@@ -439,6 +439,68 @@ describe('D50: Receiver slow mode', () => {
       await receiver.close();
     }
   });
+
+  it('verifies x-hookmend-signature over ${timestamp}.${eventId}.${body} when signingSecret is configured', async () => {
+    const { startReceiver } = await import('../../../simulator/src/receiver.js');
+    const crypto = await import('node:crypto');
+    const secret = 'receiver-test-signing-secret';
+    const receiver = await startReceiver({ port: 0, signingSecret: secret });
+
+    try {
+      const body = JSON.stringify({ orderId: 'ord-sig-1', amount: 100 });
+      const ts = String(Date.now());
+      const evId = 'evt-sig-verify-1';
+      const validDigest = crypto
+        .createHmac('sha256', secret)
+        .update(`${ts}.${evId}.${body}`)
+        .digest('hex');
+
+      // Legacy format without eventId must fail with 401
+      const legacyDigest = crypto
+        .createHmac('sha256', secret)
+        .update(`${ts}.${body}`)
+        .digest('hex');
+      const legacyRes = await fetch(`http://127.0.0.1:${receiver.port}/receive`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hookmend-event-id': evId,
+          'x-hookmend-timestamp': ts,
+          'x-hookmend-signature': `sha256=${legacyDigest}`,
+        },
+        body,
+      });
+      expect(legacyRes.status).toBe(401);
+
+      // Mismatched x-hookmend-event-id must fail with 401
+      const mismatchRes = await fetch(`http://127.0.0.1:${receiver.port}/receive`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hookmend-event-id': 'evt-other-id',
+          'x-hookmend-timestamp': ts,
+          'x-hookmend-signature': `sha256=${validDigest}`,
+        },
+        body,
+      });
+      expect(mismatchRes.status).toBe(401);
+
+      // Valid signature matching x-hookmend-event-id passes
+      const okRes = await fetch(`http://127.0.0.1:${receiver.port}/receive`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hookmend-event-id': evId,
+          'x-hookmend-timestamp': ts,
+          'x-hookmend-signature': `sha256=${validDigest}`,
+        },
+        body,
+      });
+      expect(okRes.status).toBe(200);
+    } finally {
+      await receiver.close();
+    }
+  });
 });
 
 describe('API Config Defaults', () => {

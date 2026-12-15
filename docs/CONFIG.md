@@ -33,6 +33,7 @@ All Hookmend configuration is driven by environment variables (see [`.env.exampl
 | `PROCESS_EVENT_BACKOFF_MAX_MS` | `30000` | Maximum exponential backoff delay cap (ms). |
 | `DOWNSTREAM_TIMEOUT_MS` | `10000` | Downstream HTTP delivery request timeout (ms). |
 | `ALLOW_PRIVATE_DOWNSTREAM` | `false` | Allow loopback/private IPs downstream (development/test only). |
+| `OUTGOING_SIGNING_SECRET` | *(empty string)* | When set, signs downstream POSTs with `x-hookmend-signature` (`HMAC-SHA256` over `${timestamp}.${eventId}.${rawBody}` using `x-hookmend-event-id`; consumers must include `x-hookmend-event-id` in verification). |
 | `RECONCILE_INTERVAL_MS` | `300000` | Background reconciliation scan interval (ms). |
 | `RECONCILE_MIN_AGE_MS` | `60000` | Minimum event age before reconciliation sweeps pick it up (ms). |
 | `RECONCILE_BATCH` | `500` | Batch size per reconciliation pass. |

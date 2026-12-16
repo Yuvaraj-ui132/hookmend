@@ -20,7 +20,7 @@
     "@testing-library/user-event": "^14.6.15",
     "@vitejs/plugin-react": "^4.3.4",
     "jsdom": "^25.0.1",
-    "vite": "6.4.5",
+    "vite": "8.4.2",
     "vitest": "^5.1.2"
   }
 }

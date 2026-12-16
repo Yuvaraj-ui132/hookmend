@@ -30,6 +30,6 @@
     "ioredis": "^6.1.1"
   },
   "devDependencies": {
-    "vite": "6.4.5"
+    "vite": "8.4.2"
   }
 }

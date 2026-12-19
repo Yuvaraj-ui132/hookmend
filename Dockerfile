@@ -1,5 +1,5 @@
 # Stage 1: Install production dependencies cleanly
-FROM node:20-alpine AS deps
+FROM node:20.19.6-alpine3.22 AS deps
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -13,7 +13,7 @@ RUN npm ci --omit=dev && \
     mkdir -p /app/packages/api/node_modules /app/packages/common/node_modules /app/packages/worker/node_modules
 
 # Stage 2: Production runtime (single-container API + Worker for 512 MB free-tier)
-FROM node:20-alpine AS runner
+FROM node:20.19.6-alpine3.22 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 

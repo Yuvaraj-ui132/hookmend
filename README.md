@@ -167,6 +167,25 @@ Built with React 18, Vite 5, and React Router 7 across 9 views (`Overview`, `Liv
 
 ---
 
+## Run as a Service
+
+Run the released single-container image (API + BullMQ worker, no dashboard) against a MongoDB 7 replica set (`rs0`) and Redis 7. For the full integration contract, generic-HMAC signing, schema behavior, SSRF rules, and a verified Compose example, see [docs/INTEGRATION.md](docs/INTEGRATION.md).
+
+```bash
+docker run -d --name hookmend \
+  -p 127.0.0.1:3000:3000 \
+  -e NODE_ENV=production \
+  -e PORT=3000 \
+  -e MONGODB_URI \
+  -e REDIS_URL \
+  -e ADMIN_API_TOKEN \
+  -e OUTGOING_SIGNING_SECRET \
+  -e RAYSPAY_INGEST_SECRET \
+  ghcr.io/yuvaraj-ui132/hookmend:vX.Y.Z
+```
+
+Required environment variable names (no values shown): `MONGODB_URI`, `REDIS_URL`, `ADMIN_API_TOKEN` (`>= 24` chars, not `change-me` in production), plus one env var per source matching `source.secretEnvVar` (for example `RAYSPAY_INGEST_SECRET`). Optional but commonly used: `OUTGOING_SIGNING_SECRET`, `ALLOW_PRIVATE_DOWNSTREAM`, `MONGO_MAX_POOL_SIZE`, `PORT`.
+
 ## Cloud Deployment (`512 MB` Single-Container)
 
 Hookmend includes a unified single-process cloud entrypoint ([`start-cloud.js`](start-cloud.js)) that launches `@hookmend/api` and `@hookmend/worker` together in one Node.js container while sharing the MongoDB client pool and handling coordinated `SIGTERM`/`SIGINT` shutdown:

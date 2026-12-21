@@ -6,6 +6,7 @@ import {
   classifyDeliveryResponse,
   deliverEvent,
 } from '../src/delivery.js';
+import { encryptOutgoingSecret, generateOutgoingSecret } from '@hookmend/common';
 
 describe('computeBackoff', () => {
   it('computes exponential backoff min(2^attemptsMade * baseMs, maxMs)', () => {
@@ -422,6 +423,84 @@ describe('deliverEvent', () => {
       expect(fetchOpts.headers['x-hookmend-event-id']).toBe(event.eventId);
       expect(fetchOpts.headers['x-hookmend-timestamp']).toBe(String(fixedNow));
       expect(fetchOpts.headers['x-hookmend-signature']).toBe(`sha256=${expectedDigest}`);
+    });
+
+    it('signs with per-source secret so source A cannot be verified with source B or global secret, while sources without one still use global', async () => {
+      const key = crypto.randomBytes(32).toString('base64');
+      const globalSecret = 'global-fallback-secret-value';
+      const secretA = generateOutgoingSecret();
+      const secretB = generateOutgoingSecret();
+      const fixedNow = 1796130000456;
+
+      const sourceA = {
+        downstreamUrl: 'http://downstream-a.test/webhook',
+        outgoingSecretEnc: encryptOutgoingSecret(secretA, key),
+      };
+      const sourceLegacy = {
+        downstreamUrl: 'http://downstream-legacy.test/webhook',
+      };
+
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      await deliverEvent({
+        event,
+        source: sourceA,
+        fetch: fakeFetch,
+        config: { OUTGOING_SIGNING_SECRET: globalSecret, OUTGOING_SECRETS_KEY: key },
+        now: () => fixedNow,
+      });
+
+      const [, optsA] = fakeFetch.mock.calls[0];
+      const signWith = (sec) =>
+        'sha256=' +
+        crypto
+          .createHmac('sha256', sec)
+          .update(`${fixedNow}.${event.eventId}.${optsA.body}`)
+          .digest('hex');
+
+      expect(optsA.headers['x-hookmend-signature']).toBe(signWith(secretA));
+      expect(optsA.headers['x-hookmend-signature']).not.toBe(signWith(secretB));
+      expect(optsA.headers['x-hookmend-signature']).not.toBe(signWith(globalSecret));
+
+      await deliverEvent({
+        event,
+        source: sourceLegacy,
+        fetch: fakeFetch,
+        config: { OUTGOING_SIGNING_SECRET: globalSecret, OUTGOING_SECRETS_KEY: key },
+        now: () => fixedNow,
+      });
+      const [, optsLegacy] = fakeFetch.mock.calls[1];
+      expect(optsLegacy.headers['x-hookmend-signature']).toBe(signWith(globalSecret));
+    });
+
+    it('fails closed without falling back to global secret if OUTGOING_SECRETS_KEY is missing or wrong', async () => {
+      const key = crypto.randomBytes(32).toString('base64');
+      const wrongKey = crypto.randomBytes(32).toString('base64');
+      const sourceA = {
+        downstreamUrl: 'http://downstream-a.test/webhook',
+        outgoingSecretEnc: encryptOutgoingSecret(generateOutgoingSecret(), key),
+      };
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      await expect(
+        deliverEvent({
+          event,
+          source: sourceA,
+          fetch: fakeFetch,
+          config: { OUTGOING_SIGNING_SECRET: 'global-secret', OUTGOING_SECRETS_KEY: '' },
+        })
+      ).rejects.toThrow('OUTGOING_SECRETS_KEY');
+
+      await expect(
+        deliverEvent({
+          event,
+          source: sourceA,
+          fetch: fakeFetch,
+          config: { OUTGOING_SIGNING_SECRET: 'global-secret', OUTGOING_SECRETS_KEY: wrongKey },
+        })
+      ).rejects.toThrow('Failed to decrypt outgoing secret');
+
+      expect(fakeFetch).not.toHaveBeenCalled();
     });
   });
 

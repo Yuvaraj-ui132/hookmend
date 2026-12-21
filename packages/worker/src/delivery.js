@@ -15,7 +15,12 @@ import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import dns from 'node:dns';
 import { Agent, fetch as undiciFetch } from 'undici';
-import { isBlockedAddress, normalizeNodeEnv, signOutgoingHmac } from '@hookmend/common';
+import {
+  isBlockedAddress,
+  normalizeNodeEnv,
+  signOutgoingHmac,
+  decryptOutgoingSecret,
+} from '@hookmend/common';
 
 /**
  * Computes exponential backoff: min(2^attemptsMade * baseMs, maxMs)
@@ -303,7 +308,13 @@ export async function deliverEvent({
     'x-hookmend-attempt': String(attempt),
   };
 
-  const signingSecret = config.OUTGOING_SIGNING_SECRET ?? process.env.OUTGOING_SIGNING_SECRET;
+  let signingSecret;
+  if (source?.outgoingSecretEnc) {
+    const secretsKey = config.OUTGOING_SECRETS_KEY ?? process.env.OUTGOING_SECRETS_KEY;
+    signingSecret = decryptOutgoingSecret(source.outgoingSecretEnc, secretsKey);
+  } else {
+    signingSecret = config.OUTGOING_SIGNING_SECRET ?? process.env.OUTGOING_SIGNING_SECRET;
+  }
   if (signingSecret) {
     const timestamp = String(now());
     headers['x-hookmend-timestamp'] = timestamp;

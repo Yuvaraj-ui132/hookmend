@@ -12,6 +12,7 @@ import { createAdminAuthMiddleware } from '../middleware/adminAuth.js';
 import {
   writeAuditLog, replayEvents, QUEUE_NAMES,
   validateDownstreamUrl, buildPaymentEvent, signGenericHmac, createAjv,
+  generateOutgoingSecret, encryptOutgoingSecret, parseOutgoingSecretsKey,
 } from '@hookmend/common';
 import logger from '../logger.js';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +22,26 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
 // SecretEnvVar: /^[A-Z][A-Z0-9_]{2,63}$/
 const SECRET_ENV_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const VALID_ADAPTERS = new Set(['github', 'generic-hmac']);
+
+function serializeSource(doc) {
+  if (!doc) return doc;
+  const { secretEnvVar: _secretEnvVar, outgoingSecretEnc, ...rest } = doc;
+  return { ...rest, hasOutgoingSecret: Boolean(outgoingSecretEnc) };
+}
+
+function getOutgoingSecretsKey(config) {
+  const raw = config?.OUTGOING_SECRETS_KEY ?? process.env.OUTGOING_SECRETS_KEY;
+  try {
+    parseOutgoingSecretsKey(raw);
+    return raw;
+  } catch {
+    throw new AppError(
+      'OUTGOING_SECRETS_KEY_INVALID',
+      'OUTGOING_SECRETS_KEY must be configured as a valid 32-byte base64 key',
+      500
+    );
+  }
+}
 
 function parseObjectId(id) {
   if (!id || typeof id !== 'string' || !ObjectId.isValid(id)) {
@@ -607,7 +628,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         .find(filter)
         .project({ secretEnvVar: 0 })
         .toArray();
-      res.json(sources);
+      res.json(sources.map(serializeSource));
     } catch (err) {
       next(err);
     }
@@ -623,7 +644,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       if (!source) {
         throw new AppError('NOT_FOUND', 'Source not found', 404);
       }
-      res.json(source);
+      res.json(serializeSource(source));
     } catch (err) {
       next(err);
     }
@@ -914,7 +935,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   // ── POST /api/sources (D39) ────────────────────────────────────────────────
   router.post('/sources', async (req, res, next) => {
     try {
-      const { slug, name, adapter, secretEnvVar, downstreamUrl } = req.body || {};
+      const { slug, name, adapter, secretEnvVar, downstreamUrl, generateOutgoingSecret: shouldGenerate } = req.body || {};
 
       // Validate slug
       if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
@@ -935,6 +956,10 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       if (!name || typeof name !== 'string' || name.length > 100) {
         throw new AppError('INVALID_PAYLOAD', 'name is required and must be <= 100 chars', 400);
       }
+      // Validate optional generateOutgoingSecret flag
+      if (shouldGenerate !== undefined && typeof shouldGenerate !== 'boolean') {
+        throw new AppError('INVALID_PAYLOAD', 'generateOutgoingSecret must be a boolean', 400);
+      }
       // Validate downstreamUrl
       const urlErr = validateDownstreamUrl(downstreamUrl, config);
       if (urlErr) {
@@ -947,8 +972,16 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         throw new AppError('SLUG_EXISTS', `A source with slug "${slug}" already exists`, 409);
       }
 
+      let plaintextOutgoingSecret = null;
+      let outgoingSecretEnc = null;
+      if (shouldGenerate === true) {
+        const keyRaw = getOutgoingSecretsKey(config);
+        plaintextOutgoingSecret = generateOutgoingSecret();
+        outgoingSecretEnc = encryptOutgoingSecret(plaintextOutgoingSecret, keyRaw);
+      }
+
       const now = new Date();
-      const result = await db.collection('sources').insertOne({
+      const doc = {
         slug,
         name,
         adapter,
@@ -957,14 +990,18 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         active: true,
         createdAt: now,
         updatedAt: now,
-      });
+      };
+      if (outgoingSecretEnc) {
+        doc.outgoingSecretEnc = outgoingSecretEnc;
+      }
+      const result = await db.collection('sources').insertOne(doc);
 
       await writeAuditLog(db, {
         actor: 'human:admin',
         action: 'source.created',
         entityType: 'source',
         entityId: result.insertedId,
-        detail: { slug, name, adapter },
+        detail: { slug, name, adapter, hasOutgoingSecret: Boolean(outgoingSecretEnc) },
         timestamp: now,
       });
 
@@ -972,8 +1009,51 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         { _id: result.insertedId },
         { projection: { secretEnvVar: 0 } }
       );
+      const responseBody = serializeSource(created);
+      if (plaintextOutgoingSecret !== null) {
+        responseBody.outgoingSecret = plaintextOutgoingSecret;
+      }
 
-      res.status(201).json(created);
+      res.status(201).json(responseBody);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ── POST /api/sources/:slug/outgoing-secret/rotate ───────────────────────
+  router.post('/sources/:slug/outgoing-secret/rotate', async (req, res, next) => {
+    try {
+      const { slug } = req.params;
+      if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
+        throw new AppError('INVALID_PAYLOAD',
+          'slug must match /^[a-z0-9][a-z0-9-]{1,40}$/', 400);
+      }
+
+      const keyRaw = getOutgoingSecretsKey(config);
+      const source = await db.collection('sources').findOne({ slug });
+      if (!source) {
+        throw new AppError('NOT_FOUND', 'Source not found', 404);
+      }
+
+      const outgoingSecret = generateOutgoingSecret();
+      const outgoingSecretEnc = encryptOutgoingSecret(outgoingSecret, keyRaw);
+      const now = new Date();
+
+      await db.collection('sources').updateOne(
+        { _id: source._id },
+        { $set: { outgoingSecretEnc, updatedAt: now } }
+      );
+
+      await writeAuditLog(db, {
+        actor: 'human:admin',
+        action: 'source.outgoing_secret_rotated',
+        entityType: 'source',
+        entityId: source._id,
+        detail: { slug },
+        timestamp: now,
+      });
+
+      res.json({ slug, hasOutgoingSecret: true, outgoingSecret });
     } catch (err) {
       next(err);
     }
@@ -1025,7 +1105,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         { _id },
         { projection: { secretEnvVar: 0 } }
       );
-      res.json(updated);
+      res.json(serializeSource(updated));
     } catch (err) {
       next(err);
     }

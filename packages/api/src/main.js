@@ -7,7 +7,14 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import getConfig from './config.js';
 import logger from './logger.js';
-import { connectDb, closeDb, createBullQueue, createSseWatcher, normalizeNodeEnv } from '@hookmend/common';
+import {
+  connectDb,
+  closeDb,
+  createBullQueue,
+  createSseWatcher,
+  normalizeNodeEnv,
+  assertOutgoingSecretsKeyReady,
+} from '@hookmend/common';
 import { createApp } from './server.js';
 
 /**
@@ -24,6 +31,9 @@ export async function startApiApp(overrides = {}) {
     ? await connectDb(config.MONGODB_URI, { maxPoolSize: config.MONGO_MAX_POOL_SIZE })
     : null;
   const db = overrides.db || mongoClient.db();
+
+  // Fail closed if any stored source uses a per-source outgoing secret without a valid key
+  await assertOutgoingSecretsKeyReady(db, config.OUTGOING_SECRETS_KEY);
 
   const ownsQueue = !overrides.queue;
   const queue = overrides.queue || createBullQueue({

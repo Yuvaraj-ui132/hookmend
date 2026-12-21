@@ -88,6 +88,7 @@ function getConfig() {
     ENABLE_SIMULATOR_API: process.env.ENABLE_SIMULATOR_API === 'true',
     SIMULATOR_SOURCES: process.env.SIMULATOR_SOURCES || 'sim-payments',
     ALLOW_PRIVATE_DOWNSTREAM: process.env.ALLOW_PRIVATE_DOWNSTREAM === 'true',
+    OUTGOING_SECRETS_KEY: process.env.OUTGOING_SECRETS_KEY || '',
   };
 }
 

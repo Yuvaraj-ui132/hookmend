@@ -4,10 +4,10 @@
 
 | Version | Supported |
 | ------- | --------- |
-| `0.5.x` | :white_check_mark: |
-| `< 0.5.0` | :x: |
+| `2.0.x` | :white_check_mark: |
+| `< 2.0.0` | :x: |
 
-Only the latest `0.5.x` release line receives security updates.
+Only the latest `2.0.x` release line receives security updates.
 
 ## Reporting a Vulnerability
 

@@ -1,6 +1,6 @@
 # Hookmend Integration Guide
 
-Verified against `hookmend` `v1.1.0` (single-container `start-cloud.js` entrypoint). All examples use placeholders only.
+Verified against `hookmend` `v2.0.0` (single-container `start-cloud.js` entrypoint). All examples use placeholders only.
 
 ## a) Pushing Events (`POST /ingest/:sourceSlug`)
 

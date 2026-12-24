@@ -1165,7 +1165,7 @@ Event Type:
   - **Error Codes and Data Scrubbing**: Blocked destination addresses, embedded user credentials (`user:pass@host`), and non-http(s) schemes fail with non-retryable code `DOWNSTREAM_BLOCKED`. Events immediately transition to `dead` status, setting `lastError.code` to `DOWNSTREAM_BLOCKED` or `DOWNSTREAM_REDIRECT`. The `lastError.message` is sanitized to prevent leaking internal IPs, hostnames, or credentials. DNS resolution failures (`ENOTFOUND`, `EAI_AGAIN`) remain retryable network errors (`DOWNSTREAM_NETWORK`).
   - **Dev & Test Environments**: In non-production environments (`NODE_ENV !== 'production'`) or when `ALLOW_PRIVATE_DOWNSTREAM=true`, loopback destinations (`127.0.0.1`, `localhost`) are permitted so that integration, exit tests, and chaos suites can communicate with local receivers.
 
-- **D58**: **BREAKING (`generic-hmac` Replay Hardening, v0.5.0):** Previously `generic-hmac` signed `${timestamp}.${rawBody}`, leaving `x-gateway-delivery-id` (the deduplication key) unauthenticated so a captured request could be replayed with a different delivery ID and accepted as a new event. `generic-hmac` now signs `${timestamp}.${deliveryId}.${rawBody}` using exact header strings and raw body bytes (`Buffer.concat`), enforces `x-gateway-delivery-id` against `/^[A-Za-z0-9_-]{8,128}$/` (`EVENT_ID_MISSING` / `EVENT_ID_INVALID`, both HTTP `400`) so the signed input cannot be split two ways, and removes the legacy `${timestamp}.${rawBody}` fallback from `signGenericHmac`. The `github` adapter is unchanged because GitHub signs only the raw request body.
+- **D58**: **BREAKING (`generic-hmac` Replay Hardening, v2.0.0):** Previously `generic-hmac` signed `${timestamp}.${rawBody}`, leaving `x-gateway-delivery-id` (the deduplication key) unauthenticated so a captured request could be replayed with a different delivery ID and accepted as a new event. `generic-hmac` now signs `${timestamp}.${deliveryId}.${rawBody}` using exact header strings and raw body bytes (`Buffer.concat`), enforces `x-gateway-delivery-id` against `/^[A-Za-z0-9_-]{8,128}$/` (`EVENT_ID_MISSING` / `EVENT_ID_INVALID`, both HTTP `400`) so the signed input cannot be split two ways, and removes the legacy `${timestamp}.${rawBody}` fallback from `signGenericHmac`. The `github` adapter is unchanged because GitHub signs only the raw request body.
 
 ## 23. Chaos and Performance Test Infrastructure (Phase 4)
 
@@ -1198,4 +1198,4 @@ To prevent races between container shutdown and concurrent webhook ingestion, sc
 
 ---
 
-*End of SPEC.md — v0.5.0*
+*End of SPEC.md — v2.0.0*

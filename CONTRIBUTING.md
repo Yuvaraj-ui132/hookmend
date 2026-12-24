@@ -4,7 +4,7 @@ Thank you for contributing to Hookmend. This guide covers the monorepo layout, l
 
 ## Workspace Architecture
 
-Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v0.5.0`:
+Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v2.0.0`:
 
 | Package | Path | Role |
 | --- | --- | --- |

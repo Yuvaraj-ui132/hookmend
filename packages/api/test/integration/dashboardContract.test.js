@@ -217,13 +217,20 @@ describe('Dashboard/API Cross-Package Contract Tests', () => {
     expect(schemas[0]).toHaveProperty('schema');
   });
 
-  it('GET /api/sources via client returns a normalised array of sources with active flag', async () => {
+  it('GET /api/sources via client returns a normalised array of sources with active flag and rotation state only', async () => {
     const sources = await client.getSources(ADMIN_TOKEN);
     expect(Array.isArray(sources)).toBe(true);
     expect(sources.length).toBeGreaterThanOrEqual(1);
     const src = sources[0];
     expect(src).toHaveProperty('slug', 'sim-payments');
     expect(typeof src.active).toBe('boolean');
+    expect(src.rotation).toEqual({
+      active: false,
+      validUntil: null,
+      previousSecretLastUsedAt: null,
+    });
+    expect(src).not.toHaveProperty('previousSecretEnvVar');
+    expect(src).not.toHaveProperty('secretEnvVar');
   });
 
   it('GET /api/stats via client returns normalised metrics where counts are numbers', async () => {

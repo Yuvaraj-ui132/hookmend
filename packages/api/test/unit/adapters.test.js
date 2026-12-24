@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import crypto from 'node:crypto';
 import { verify as verifyGithub } from '../../src/adapters/github.js';
 import { verify as verifyGenericHmac } from '../../src/adapters/generic-hmac.js';
@@ -71,6 +71,64 @@ describe('github adapter', () => {
     const result = await verifyGithub(body, h, SECRET);
     expect(result.ok).toBe(false);
     expect(result.error).toBe('EVENT_ID_MISSING');
+  });
+
+  describe('secret rotation candidates', () => {
+    const CURRENT = 'github-current-secret-at-least-32-bytes!!';
+    const PREVIOUS = 'github-previous-secret-at-least-32-bytes!';
+    const candidates = [
+      { label: 'current', value: CURRENT },
+      { label: 'previous', value: PREVIOUS },
+    ];
+
+    it('accepts signature from current candidate and returns matchedSecret=current', async () => {
+      const h = validHeaders({ 'x-hub-signature-256': sign(CURRENT, body) });
+      const result = await verifyGithub(body, h, candidates);
+      expect(result.ok).toBe(true);
+      expect(result.matchedSecret).toBe('current');
+    });
+
+    it('accepts signature from previous candidate during rotation and returns matchedSecret=previous', async () => {
+      const h = validHeaders({ 'x-hub-signature-256': sign(PREVIOUS, body) });
+      const result = await verifyGithub(body, h, candidates);
+      expect(result.ok).toBe(true);
+      expect(result.matchedSecret).toBe('previous');
+    });
+
+    it('rejects previous secret when no rotation list is passed', async () => {
+      const h = validHeaders({ 'x-hub-signature-256': sign(PREVIOUS, body) });
+      const result = await verifyGithub(body, h, CURRENT);
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe('SIGNATURE_INVALID');
+    });
+
+    it('rejects wrong secret with candidate list and tampered body', async () => {
+      const hWrong = validHeaders({ 'x-hub-signature-256': sign('wrong-secret-value-at-least-32-bytes-000', body) });
+      const wrongRes = await verifyGithub(body, hWrong, candidates);
+      expect(wrongRes.ok).toBe(false);
+      expect(wrongRes.error).toBe('SIGNATURE_INVALID');
+
+      const hValid = validHeaders({ 'x-hub-signature-256': sign(PREVIOUS, body) });
+      const tamperedRes = await verifyGithub(Buffer.from(JSON.stringify({ ref: 'refs/heads/evil' })), hValid, candidates);
+      expect(tamperedRes.ok).toBe(false);
+      expect(tamperedRes.error).toBe('SIGNATURE_INVALID');
+    });
+
+    it('computes HMAC and timingSafeEqual for EVERY candidate without early exit', async () => {
+      const h = validHeaders({ 'x-hub-signature-256': sign(CURRENT, body) });
+      const hmacSpy = vi.spyOn(crypto, 'createHmac');
+      const eqSpy = vi.spyOn(crypto, 'timingSafeEqual');
+      try {
+        const result = await verifyGithub(body, h, candidates);
+        expect(result.ok).toBe(true);
+        expect(result.matchedSecret).toBe('current');
+        expect(hmacSpy.mock.calls.length).toBe(2);
+        expect(eqSpy.mock.calls.length).toBe(2);
+      } finally {
+        hmacSpy.mockRestore();
+        eqSpy.mockRestore();
+      }
+    });
   });
 });
 
@@ -301,5 +359,104 @@ describe('generic-hmac adapter', () => {
       SECRET
     );
     expect(result.ok).toBe(true);
+  });
+
+  describe('secret rotation candidates', () => {
+    const CURRENT = 'generic-current-secret-at-least-32-bytes!';
+    const PREVIOUS = 'generic-previous-secret-at-least-32-bytes';
+    const candidates = [
+      { label: 'current', value: CURRENT },
+      { label: 'previous', value: PREVIOUS },
+    ];
+
+    it('accepts signature from current candidate and returns matchedSecret=current', async () => {
+      const ts = makeTimestamp();
+      const h = validHeaders(ts, { 'x-gateway-signature': signGenericHmac(CURRENT, ts, deliveryId, body.toString()) });
+      const result = await verifyGenericHmac(body, h, candidates);
+      expect(result.ok).toBe(true);
+      expect(result.matchedSecret).toBe('current');
+    });
+
+    it('accepts signature from previous candidate during rotation and returns matchedSecret=previous', async () => {
+      const ts = makeTimestamp();
+      const h = validHeaders(ts, { 'x-gateway-signature': signGenericHmac(PREVIOUS, ts, deliveryId, body.toString()) });
+      const result = await verifyGenericHmac(body, h, candidates);
+      expect(result.ok).toBe(true);
+      expect(result.matchedSecret).toBe('previous');
+    });
+
+    it('rejects previous secret when no rotation list is passed', async () => {
+      const ts = makeTimestamp();
+      const h = validHeaders(ts, { 'x-gateway-signature': signGenericHmac(PREVIOUS, ts, deliveryId, body.toString()) });
+      const result = await verifyGenericHmac(body, h, CURRENT);
+      expect(result.ok).toBe(false);
+      expect(result.error).toBe('SIGNATURE_INVALID');
+    });
+
+    it('rejects wrong secret and tampered body/timestamp/deliveryId during rotation', async () => {
+      const ts = makeTimestamp();
+      const hWrong = validHeaders(ts, {
+        'x-gateway-signature': signGenericHmac('wrong-generic-secret-at-least-32-bytes!!', ts, deliveryId, body.toString()),
+      });
+      expect((await verifyGenericHmac(body, hWrong, candidates)).error).toBe('SIGNATURE_INVALID');
+
+      const prevSig = signGenericHmac(PREVIOUS, ts, deliveryId, body.toString());
+      expect(
+        (
+          await verifyGenericHmac(
+            Buffer.from(JSON.stringify({ ...bodyObj, orderId: 'ord-tampered' })),
+            validHeaders(ts, { 'x-gateway-signature': prevSig }),
+            candidates
+          )
+        ).error
+      ).toBe('SIGNATURE_INVALID');
+
+      expect(
+        (
+          await verifyGenericHmac(
+            body,
+            {
+              'x-gateway-signature': prevSig,
+              'x-gateway-timestamp': String(Number(ts) + 1),
+              'x-gateway-delivery-id': deliveryId,
+              'content-type': 'application/json',
+            },
+            candidates
+          )
+        ).error
+      ).toBe('SIGNATURE_INVALID');
+
+      expect(
+        (
+          await verifyGenericHmac(
+            body,
+            {
+              'x-gateway-signature': prevSig,
+              'x-gateway-timestamp': ts,
+              'x-gateway-delivery-id': 'other-delivery-id',
+              'content-type': 'application/json',
+            },
+            candidates
+          )
+        ).error
+      ).toBe('SIGNATURE_INVALID');
+    });
+
+    it('computes HMAC and timingSafeEqual for EVERY candidate without early exit', async () => {
+      const ts = makeTimestamp();
+      const h = validHeaders(ts, { 'x-gateway-signature': signGenericHmac(CURRENT, ts, deliveryId, body.toString()) });
+      const hmacSpy = vi.spyOn(crypto, 'createHmac');
+      const eqSpy = vi.spyOn(crypto, 'timingSafeEqual');
+      try {
+        const result = await verifyGenericHmac(body, h, candidates);
+        expect(result.ok).toBe(true);
+        expect(result.matchedSecret).toBe('current');
+        expect(hmacSpy.mock.calls.length).toBe(2);
+        expect(eqSpy.mock.calls.length).toBe(2);
+      } finally {
+        hmacSpy.mockRestore();
+        eqSpy.mockRestore();
+      }
+    });
   });
 });

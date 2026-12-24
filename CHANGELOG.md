@@ -2,6 +2,17 @@
 
 All notable changes to Hookmend are documented in this file.
 
+## [2.1.0] - 2026-12-24
+
+### Added
+- **Ingest secret rotation with overlap window (`D59`):**
+  - Additive optional fields on `sources`: `previousSecretEnvVar`, `previousSecretValidUntil` (sparse index), and `previousSecretLastUsedAt` (write-throttled to at most once per 60 s per source).
+  - `github` and `generic-hmac` adapters accept either a single secret string or an ordered candidate list `[{ label: 'current', value }, { label: 'previous', value }]`, computing HMAC-SHA256 and `crypto.timingSafeEqual` for **every** candidate without early exit via `packages/api/src/adapters/secretCandidates.js`, returning `matchedSecret` (`'current'` or `'previous'`).
+  - Ingest stores `verifiedWith` (`'current'` | `'previous'`) on event documents and silently ignores expired, missing, or `< 32`-byte previous secrets.
+  - Admin endpoints: `POST /api/sources/:id/rotation` (validates `validForHours` integer `1..ROTATION_MAX_HOURS`, default/cap `168`; enforces `SECRET_NOT_CONFIGURED`, `SECRET_TOO_SHORT`, `SECRETS_IDENTICAL`, and `409 ROTATION_ACTIVE`; audits `source.rotation_started` with `{ validForHours }` only) and `POST /api/sources/:id/rotation/end` (idempotent emergency revoke; audits `source.rotation_ended`). Source endpoints expose only `rotation: { active, validUntil, previousSecretLastUsedAt }` (no env var names or values).
+  - Dashboard **Sources** page shows active rotation badge, last-used timestamp (`not used yet` when unused), **End rotation** button with confirmation dialog, and a 5-step zero-downtime rotation guide.
+  - Config: `ROTATION_MAX_HOURS` (default `168`) documented in `.env.example`.
+
 ## [2.0.0] - 2026-12-24
 
 ### BREAKING CHANGES

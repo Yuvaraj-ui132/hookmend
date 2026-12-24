@@ -6,11 +6,12 @@
  *
  * @param {Buffer} rawBody
  * @param {Object} headers - lowercased header map
- * @param {string} secret
- * @returns {Promise<{ok:boolean, eventId:string|null, eventType:string|null, timestamp:number|null, error:string|null}>}
+ * @param {string | Array<{ label: 'current'|'previous', value: string }>} secretOrCandidates
+ * @param {{ now?: number | (() => number) }} [options]
+ * @returns {Promise<{ok:boolean, eventId:string|null, eventType:string|null, timestamp:number|null, matchedSecret:'current'|'previous'|null, error:string|null}>}
  */
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { verifyHmacCandidates } from './secretCandidates.js';
 
 export const SIG_HEADER = 'x-gateway-signature';
 export const TS_HEADER = 'x-gateway-timestamp';
@@ -18,7 +19,7 @@ export const DELIVERY_HEADER = 'x-gateway-delivery-id';
 const SIG_RE = /^sha256=[0-9a-f]{64}$/;
 const DELIVERY_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
-export async function verify(rawBody, headers, secret) {
+export async function verify(rawBody, headers, secretOrCandidates, options = {}) {
   const sigHeader = headers[SIG_HEADER];
 
   if (!sigHeader) {
@@ -40,8 +41,14 @@ export async function verify(rawBody, headers, secret) {
   }
 
   // Tolerance: reject stale AND future timestamps
+  const nowMs =
+    typeof options?.now === 'function'
+      ? options.now()
+      : typeof options?.now === 'number'
+        ? options.now
+        : Date.now();
   const toleranceMs = parseInt(process.env.TIMESTAMP_TOLERANCE_SECONDS || '300', 10) * 1000;
-  if (Math.abs(Date.now() - tsNum) > toleranceMs) {
+  if (Math.abs(nowMs - tsNum) > toleranceMs) {
     return fail('TIMESTAMP_STALE');
   }
 
@@ -55,10 +62,10 @@ export async function verify(rawBody, headers, secret) {
 
   // Compute expected HMAC over "${timestamp}.${deliveryId}.${rawBody}" using exact raw bytes
   const signingInput = Buffer.concat([Buffer.from(`${tsHeader}.${deliveryId}.`), rawBody]);
-  const expected = createHmac('sha256', secret).update(signingInput).digest();
   const received = Buffer.from(sigHeader.slice(7), 'hex'); // strip "sha256="
+  const matchedSecret = verifyHmacCandidates(signingInput, received, secretOrCandidates);
 
-  if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
+  if (matchedSecret === null) {
     return fail('SIGNATURE_INVALID');
   }
 
@@ -67,10 +74,11 @@ export async function verify(rawBody, headers, secret) {
     eventId: deliveryId,
     eventType: null, // read from body.event after parse in route
     timestamp: tsNum,
+    matchedSecret,
     error: null,
   };
 }
 
 function fail(error) {
-  return { ok: false, eventId: null, eventType: null, timestamp: null, error };
+  return { ok: false, eventId: null, eventType: null, timestamp: null, matchedSecret: null, error };
 }

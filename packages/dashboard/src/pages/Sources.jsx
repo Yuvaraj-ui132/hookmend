@@ -29,6 +29,24 @@ function copyToClipboard(text) {
   try { navigator.clipboard.writeText(text); } catch { /* ignore */ }
 }
 
+function formatRelativeTime(iso) {
+  const ms = new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return 'unknown';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
+}
+
+function formatDateTime(iso) {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return 'unknown';
+  return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+}
+
 export default function Sources() {
   const { token } = useAuth();
   const { lastEvent, addRefetchCallback } = useSse();
@@ -50,6 +68,7 @@ export default function Sources() {
   const [editUrl, setEditUrl] = useState('');
 
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [endRotationTarget, setEndRotationTarget] = useState(null);
 
   useEffect(() => { document.title = 'Hookmend — Sources'; }, []);
 
@@ -132,6 +151,20 @@ export default function Sources() {
       fetchSources();
     } catch (err) {
       setError(`Delete failed: ${err.friendlyMessage || err.message}`);
+    }
+  }
+
+  async function handleEndRotation() {
+    if (!endRotationTarget) return;
+    const id = endRotationTarget._id || endRotationTarget.id;
+    const name = endRotationTarget.slug;
+    setEndRotationTarget(null);
+    try {
+      await apiPost(`/api/sources/${id}/rotation/end`, token);
+      addToast(`Rotation ended for "${name}".`, 'info');
+      fetchSources();
+    } catch (err) {
+      setError(`Failed to end rotation: ${err.friendlyMessage || err.message}`);
     }
   }
 
@@ -266,6 +299,18 @@ export default function Sources() {
         </div>
       </div>
 
+      {/* 5-step secret rotation procedure panel */}
+      <div className="connect-panel card mb-4" id="rotation-guide-panel">
+        <h3>Secret rotation (5-step zero-downtime procedure)</h3>
+        <ol style={{ marginTop: '0.4rem', paddingLeft: '1.25rem', lineHeight: 1.7, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+          <li>Store the current secret under a separate previous environment variable (minimum 32 bytes) on the server.</li>
+          <li>Replace the active secret environment variable with a newly generated 32+ byte secret and restart the API process.</li>
+          <li>Start the overlap window (1–168 hours) via <code>POST /api/sources/:id/rotation</code> while your sender switches over.</li>
+          <li>Monitor the rotation badge below until the previous secret is no longer being used by incoming deliveries.</li>
+          <li>Let the overlap window expire or click <strong>End rotation</strong> to revoke the previous secret immediately, then remove it from your server environment.</li>
+        </ol>
+      </div>
+
       {loading ? (
         <Skeleton lines={4} />
       ) : sources.length === 0 ? (
@@ -279,6 +324,7 @@ export default function Sources() {
                 <th>Adapter</th>
                 <th>Secret Env</th>
                 <th>Downstream URL</th>
+                <th>Rotation</th>
                 <th>Status</th>
                 <th className="text-right">Actions</th>
               </tr>
@@ -288,6 +334,8 @@ export default function Sources() {
                 const id = s._id || s.id;
                 const isEditing = editingId === id;
                 const isActive = s.active !== false && !s.disabled;
+                const rot = s.rotation;
+                const rotActive = Boolean(rot?.active && rot?.validUntil);
                 return (
                   <tr key={id}>
                     <td className="font-semibold">{s.slug}</td>
@@ -319,6 +367,28 @@ export default function Sources() {
                       )}
                     </td>
                     <td>
+                      {rotActive ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <span className="badge badge-warning">
+                            Rotation active until {formatDateTime(rot.validUntil)}
+                          </span>
+                          <span className="text-xs text-muted">
+                            {rot.previousSecretLastUsedAt
+                              ? `previous secret last used ${formatRelativeTime(rot.previousSecretLastUsedAt)}`
+                              : 'not used yet'}
+                          </span>
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setEndRotationTarget(s)}
+                          >
+                            End rotation
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted">Inactive</span>
+                      )}
+                    </td>
+                    <td>
                       <span className={`badge ${isActive ? 'badge-success' : 'badge-danger'}`}>
                         {isActive ? 'Active' : 'Disabled'}
                       </span>
@@ -345,6 +415,16 @@ export default function Sources() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {endRotationTarget && (
+        <ConfirmDialog
+          title={`End rotation for "${endRotationTarget.slug}"?`}
+          body="The previous secret will be rejected immediately. Any sender still signing with it will receive 401 SIGNATURE_INVALID."
+          confirmLabel="Confirm end rotation"
+          onConfirm={handleEndRotation}
+          onCancel={() => setEndRotationTarget(null)}
+        />
       )}
 
       {deleteTarget && (

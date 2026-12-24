@@ -200,6 +200,75 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
       expect(container.textContent).not.toContain('x-hookmend-signature');
       expect(container.textContent).not.toContain('x-hookmend-timestamp');
     });
+
+    it('renders active rotation badge, last-used text, 5-step procedure, and ends rotation after confirm', async () => {
+      sessionStorage.setItem('hm_token', 'test-tok');
+      const futureIso = new Date(Date.now() + 2 * 3600_000).toISOString();
+      const usedIso = new Date(Date.now() - 5 * 60_000).toISOString();
+      apiGet.mockResolvedValue([
+        {
+          _id: 'src-rot-1',
+          slug: 'rot-active-src',
+          adapter: 'generic-hmac',
+          downstreamUrl: 'https://internal.corp/webhook',
+          active: true,
+          rotation: {
+            active: true,
+            validUntil: futureIso,
+            previousSecretLastUsedAt: usedIso,
+          },
+          // Accidental leak check: must never render
+          previousSecretEnvVar: 'LEAKED_PREV_ENV_NAME',
+        },
+        {
+          _id: 'src-rot-2',
+          slug: 'rot-unused-src',
+          adapter: 'github',
+          downstreamUrl: 'https://internal.corp/gh',
+          active: true,
+          rotation: {
+            active: true,
+            validUntil: futureIso,
+            previousSecretLastUsedAt: null,
+          },
+        },
+      ]);
+      apiPost.mockResolvedValueOnce({
+        _id: 'src-rot-1',
+        slug: 'rot-active-src',
+        rotation: { active: false, validUntil: null, previousSecretLastUsedAt: null },
+      });
+
+      const { container } = render(
+        <AuthProvider>
+          <SseProvider>
+            <Sources />
+          </SseProvider>
+        </AuthProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getAllByText(/Rotation active until/i).length).toBe(2);
+      });
+      expect(screen.getByText(/previous secret last used/i)).toBeInTheDocument();
+      expect(screen.getByText(/not used yet/i)).toBeInTheDocument();
+      expect(screen.getByText(/5-step/i)).toBeInTheDocument();
+      expect(container.textContent).not.toContain('LEAKED_PREV_ENV_NAME');
+
+      // Trigger End rotation -> ConfirmDialog -> POST /api/sources/:id/rotation/end
+      const endButtons = screen.getAllByRole('button', { name: /End rotation/i });
+      fireEvent.click(endButtons[0]);
+
+      const confirmBtn = await screen.findByRole('button', { name: /^Confirm end rotation$/i });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => {
+        expect(apiPost).toHaveBeenCalledWith(
+          '/api/sources/src-rot-1/rotation/end',
+          'test-tok'
+        );
+      });
+    });
   });
 
   describe('Simulator page (D41, D46)', () => {

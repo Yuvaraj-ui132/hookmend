@@ -15,18 +15,64 @@ import {
   generateOutgoingSecret, encryptOutgoingSecret, parseOutgoingSecretsKey,
 } from '@hookmend/common';
 import logger from '../logger.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 // Slug validation: /^[a-z0-9][a-z0-9-]{1,40}$/
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
 // SecretEnvVar: /^[A-Z][A-Z0-9_]{2,63}$/
 const SECRET_ENV_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const VALID_ADAPTERS = new Set(['github', 'generic-hmac']);
+const MIN_ROTATION_SECRET_BYTES = 32;
+const MAX_ROTATION_HOURS_CAP = 168;
 
-function serializeSource(doc) {
+function resolveNowMs(config) {
+  if (typeof config?.now === 'function') {
+    const v = config.now();
+    return v instanceof Date ? v.getTime() : Number(v);
+  }
+  return Date.now();
+}
+
+function getRotationMaxHours(config) {
+  const raw = config?.ROTATION_MAX_HOURS;
+  if (Number.isInteger(raw) && raw >= 1) {
+    return Math.min(raw, MAX_ROTATION_HOURS_CAP);
+  }
+  return MAX_ROTATION_HOURS_CAP;
+}
+
+function isRotationActive(doc, nowMs) {
+  if (!doc?.previousSecretEnvVar || !doc?.previousSecretValidUntil) return false;
+  const ms = new Date(doc.previousSecretValidUntil).getTime();
+  return Number.isFinite(ms) && ms > nowMs;
+}
+
+function serializeSource(doc, nowMs = Date.now()) {
   if (!doc) return doc;
-  const { secretEnvVar: _secretEnvVar, outgoingSecretEnc, ...rest } = doc;
-  return { ...rest, hasOutgoingSecret: Boolean(outgoingSecretEnc) };
+  const {
+    secretEnvVar: _secretEnvVar,
+    outgoingSecretEnc,
+    previousSecretEnvVar,
+    previousSecretValidUntil,
+    previousSecretLastUsedAt,
+    ...rest
+  } = doc;
+
+  const validUntilDate = previousSecretValidUntil ? new Date(previousSecretValidUntil) : null;
+  const validUntilValid = validUntilDate && Number.isFinite(validUntilDate.getTime()) ? validUntilDate : null;
+  const lastUsedDate = previousSecretLastUsedAt ? new Date(previousSecretLastUsedAt) : null;
+  const lastUsedValid = lastUsedDate && Number.isFinite(lastUsedDate.getTime()) ? lastUsedDate : null;
+  const active = Boolean(previousSecretEnvVar && validUntilValid && validUntilValid.getTime() > nowMs);
+
+  return {
+    ...rest,
+    hasOutgoingSecret: Boolean(outgoingSecretEnc),
+    rotation: {
+      active,
+      validUntil: validUntilValid ? validUntilValid.toISOString() : null,
+      previousSecretLastUsedAt: lastUsedValid ? lastUsedValid.toISOString() : null,
+    },
+  };
 }
 
 function getOutgoingSecretsKey(config) {
@@ -626,9 +672,10 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       const sources = await db
         .collection('sources')
         .find(filter)
-        .project({ secretEnvVar: 0 })
+        .project({ secretEnvVar: 0, previousSecretEnvVar: 0 })
         .toArray();
-      res.json(sources.map(serializeSource));
+      const nowMs = resolveNowMs(config);
+      res.json(sources.map((doc) => serializeSource(doc, nowMs)));
     } catch (err) {
       next(err);
     }
@@ -644,7 +691,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       if (!source) {
         throw new AppError('NOT_FOUND', 'Source not found', 404);
       }
-      res.json(serializeSource(source));
+      res.json(serializeSource(source, resolveNowMs(config)));
     } catch (err) {
       next(err);
     }
@@ -1009,12 +1056,157 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         { _id: result.insertedId },
         { projection: { secretEnvVar: 0 } }
       );
-      const responseBody = serializeSource(created);
+      const responseBody = serializeSource(created, resolveNowMs(config));
       if (plaintextOutgoingSecret !== null) {
         responseBody.outgoingSecret = plaintextOutgoingSecret;
       }
 
       res.status(201).json(responseBody);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ── POST /api/sources/:id/rotation (D59) ──────────────────────────────────
+  router.post('/sources/:id/rotation', async (req, res, next) => {
+    try {
+      const _id = parseObjectId(req.params.id);
+      const { previousSecretEnvVar, validForHours } = req.body || {};
+
+      if (typeof previousSecretEnvVar !== 'string' || !SECRET_ENV_RE.test(previousSecretEnvVar)) {
+        throw new AppError(
+          'INVALID_PAYLOAD',
+          'previousSecretEnvVar must match /^[A-Z][A-Z0-9_]{2,63}$/',
+          400
+        );
+      }
+
+      const maxHours = getRotationMaxHours(config);
+      if (
+        typeof validForHours !== 'number' ||
+        !Number.isInteger(validForHours) ||
+        validForHours < 1 ||
+        validForHours > maxHours
+      ) {
+        throw new AppError(
+          'INVALID_PAYLOAD',
+          `validForHours must be an integer between 1 and ${maxHours}`,
+          400
+        );
+      }
+
+      const source = await db.collection('sources').findOne({ _id });
+      if (!source) {
+        throw new AppError('NOT_FOUND', 'Source not found', 404);
+      }
+
+      const nowMs = resolveNowMs(config);
+      const now = new Date(nowMs);
+
+      if (isRotationActive(source, nowMs)) {
+        throw new AppError('ROTATION_ACTIVE', 'A secret rotation is already active for this source', 409);
+      }
+
+      const currentSecret = process.env[source.secretEnvVar];
+      const previousSecret = process.env[previousSecretEnvVar];
+
+      if (typeof currentSecret !== 'string' || currentSecret.length === 0) {
+        throw new AppError('SECRET_NOT_CONFIGURED', 'Current secret is not configured', 400);
+      }
+      if (typeof previousSecret !== 'string' || previousSecret.length === 0) {
+        throw new AppError('SECRET_NOT_CONFIGURED', 'Previous secret is not configured', 400);
+      }
+      if (Buffer.byteLength(currentSecret, 'utf8') < MIN_ROTATION_SECRET_BYTES) {
+        throw new AppError('SECRET_TOO_SHORT', 'Current secret must be at least 32 bytes', 400);
+      }
+      if (Buffer.byteLength(previousSecret, 'utf8') < MIN_ROTATION_SECRET_BYTES) {
+        throw new AppError('SECRET_TOO_SHORT', 'Previous secret must be at least 32 bytes', 400);
+      }
+
+      const curHash = createHash('sha256').update(currentSecret, 'utf8').digest();
+      const prevHash = createHash('sha256').update(previousSecret, 'utf8').digest();
+      if (timingSafeEqual(curHash, prevHash)) {
+        throw new AppError('SECRETS_IDENTICAL', 'Current and previous secrets must differ', 400);
+      }
+
+      const validUntil = new Date(nowMs + validForHours * 3600_000);
+      const updateRes = await db.collection('sources').updateOne(
+        {
+          _id,
+          $or: [
+            { previousSecretValidUntil: { $exists: false } },
+            { previousSecretValidUntil: null },
+            { previousSecretValidUntil: { $lte: now } },
+          ],
+        },
+        {
+          $set: {
+            previousSecretEnvVar,
+            previousSecretValidUntil: validUntil,
+            updatedAt: now,
+          },
+          $unset: {
+            previousSecretLastUsedAt: '',
+          },
+        }
+      );
+
+      if (updateRes.matchedCount === 0) {
+        throw new AppError('ROTATION_ACTIVE', 'A secret rotation is already active for this source', 409);
+      }
+
+      await writeAuditLog(db, {
+        actor: 'human:admin',
+        action: 'source.rotation_started',
+        entityType: 'source',
+        entityId: _id,
+        detail: { validForHours },
+        timestamp: now,
+      });
+
+      const updated = await db.collection('sources').findOne({ _id });
+      res.json(serializeSource(updated, nowMs));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ── POST /api/sources/:id/rotation/end (D59) ──────────────────────────────
+  router.post('/sources/:id/rotation/end', async (req, res, next) => {
+    try {
+      const _id = parseObjectId(req.params.id);
+      const source = await db.collection('sources').findOne({ _id });
+      if (!source) {
+        throw new AppError('NOT_FOUND', 'Source not found', 404);
+      }
+
+      const nowMs = resolveNowMs(config);
+      const now = new Date(nowMs);
+      const wasActive = isRotationActive(source, nowMs);
+
+      await db.collection('sources').updateOne(
+        { _id },
+        {
+          $unset: {
+            previousSecretEnvVar: '',
+            previousSecretValidUntil: '',
+            previousSecretLastUsedAt: '',
+          },
+          $set: { updatedAt: now },
+        }
+      );
+
+      await writeAuditLog(db, {
+        actor: 'human:admin',
+        action: 'source.rotation_ended',
+        entityType: 'source',
+        entityId: _id,
+        detail: { wasActive },
+        timestamp: now,
+      });
+
+      const updated = await db.collection('sources').findOne({ _id });
+      res.json(serializeSource(updated, nowMs));
     } catch (err) {
       next(err);
     }
@@ -1105,7 +1297,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         { _id },
         { projection: { secretEnvVar: 0 } }
       );
-      res.json(serializeSource(updated));
+      res.json(serializeSource(updated, resolveNowMs(config)));
     } catch (err) {
       next(err);
     }

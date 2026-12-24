@@ -6,6 +6,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import LiveFeed from '../src/pages/LiveFeed.jsx';
 import Quarantine from '../src/pages/Quarantine.jsx';
 import Proposals from '../src/pages/Proposals.jsx';
+import Sources from '../src/pages/Sources.jsx';
 import { AuthProvider } from '../src/context/AuthContext.jsx';
 import { SseProvider } from '../src/context/SseContext.jsx';
 
@@ -150,6 +151,34 @@ describe('Zero-Payload Redaction In UI (D22, D34, D46)', () => {
 
     const renderedHtml = container.innerHTML;
     expect(renderedHtml).toContain('metadata.tax_id');
+    expect(renderedHtml).not.toContain(SENSITIVE_PAYLOAD_VALUE);
+  });
+
+  it('Sources page NEVER renders previousSecretEnvVar or secret values', async () => {
+    apiGet.mockResolvedValueOnce([
+      {
+        _id: 'src-red-1',
+        slug: 'payments-rot',
+        adapter: 'generic-hmac',
+        active: true,
+        downstreamUrl: 'https://internal.corp/wh',
+        rotation: {
+          active: true,
+          validUntil: new Date(Date.now() + 3600_000).toISOString(),
+          previousSecretLastUsedAt: null,
+        },
+        previousSecretEnvVar: 'TOP_SECRET_PREV_ENV_VAR',
+        outgoingSecret: SENSITIVE_PAYLOAD_VALUE,
+      },
+    ]);
+
+    const { container } = renderWithProviders(<Sources />);
+    await waitFor(() => {
+      expect(screen.getByText('payments-rot')).toBeInTheDocument();
+    });
+
+    const renderedHtml = container.innerHTML;
+    expect(renderedHtml).not.toContain('TOP_SECRET_PREV_ENV_VAR');
     expect(renderedHtml).not.toContain(SENSITIVE_PAYLOAD_VALUE);
   });
 });

@@ -84,6 +84,7 @@ describe.skipIf(skipRedisSuite)('Queue job IDs with real BullMQ + Redis (API)', 
   let request;
   let sourceAId;
   let sourceBId;
+  let sourceGhId;
   let prevSecret;
 
   beforeAll(async () => {
@@ -124,6 +125,18 @@ describe.skipIf(skipRedisSuite)('Queue job IDs with real BullMQ + Redis (API)', 
       updatedAt: now,
     });
     sourceBId = srcB.insertedId;
+
+    const srcGh = await db.collection('sources').insertOne({
+      slug: 'qid-src-gh',
+      name: 'QID Source GitHub',
+      adapter: 'github',
+      secretEnvVar: 'QID_TEST_SECRET',
+      downstreamUrl: 'http://127.0.0.1:4001/receive',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    sourceGhId = srcGh.insertedId;
 
     queue = createBullQueue({
       redisUrl: REDIS_URL,
@@ -206,21 +219,27 @@ describe.skipIf(skipRedisSuite)('Queue job IDs with real BullMQ + Redis (API)', 
     expect(jobs.map((j) => j.data.sourceSlug).sort()).toEqual(['qid-src-a', 'qid-src-b']);
   }, 15000);
 
-  it('delivery ID containing ":" is enqueued', async () => {
+  it('delivery ID containing ":" is enqueued (github adapter)', async () => {
     const colonDeliveryId = `urn:vendor:evt:${Date.now()}`;
-    const body = JSON.stringify({ event: 'payment.created', orderId: 'ord-colon' });
+    const body = JSON.stringify({ ref: 'refs/heads/main', orderId: 'ord-colon' });
+    const sig = 'sha256=' + crypto.createHmac('sha256', SECRET).update(Buffer.from(body)).digest('hex');
     const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
 
     const res = await request
-      .post('/ingest/qid-src-a')
-      .set(makeGenericHeaders(body, SECRET, colonDeliveryId))
+      .post('/ingest/qid-src-gh')
+      .set({
+        'content-type': 'application/json',
+        'x-hub-signature-256': sig,
+        'x-github-delivery': colonDeliveryId,
+        'x-github-event': 'push',
+      })
       .send(body);
 
     expect(res.status).toBe(200);
     expect(res.body.deduplicated).toBe(false);
     expect(errSpy).not.toHaveBeenCalled();
 
-    const doc = await db.collection('events').findOne({ sourceId: sourceAId, eventId: colonDeliveryId });
+    const doc = await db.collection('events').findOne({ sourceId: sourceGhId, eventId: colonDeliveryId });
     expect(doc).not.toBeNull();
 
     const peQ = queue.getQueue(QUEUE_NAMES.PROCESS_EVENT);

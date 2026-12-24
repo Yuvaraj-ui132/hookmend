@@ -4,7 +4,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { buildPaymentEvent } from '../src/simulator.js';
+import { createHmac } from 'node:crypto';
+import { buildPaymentEvent, signGenericHmac } from '../src/simulator.js';
 
 describe('buildPaymentEvent drift presets', () => {
   it('drift=none produces valid payment with number amount and utr', () => {
@@ -52,5 +53,24 @@ describe('buildPaymentEvent drift presets', () => {
     const b = buildPaymentEvent({ drift: 'none' });
     expect(a.orderId).not.toBe(b.orderId);
     expect(a.paymentId).not.toBe(b.paymentId);
+  });
+});
+
+describe('signGenericHmac', () => {
+  it('signs timestamp.deliveryId.rawBody with sha256= prefix', () => {
+    const expected =
+      'sha256=' +
+      createHmac('sha256', 'secret-123')
+        .update('1700000000000.deliv_001.{"event":"payment.created"}')
+        .digest('hex');
+    expect(
+      signGenericHmac('secret-123', '1700000000000', '{"event":"payment.created"}', 'deliv_001')
+    ).toBe(expected);
+  });
+
+  it('rejects missing or empty deliveryId (no legacy scheme fallback)', () => {
+    expect(() => signGenericHmac('secret-123', '1700000000000', '{}')).toThrow();
+    expect(() => signGenericHmac('secret-123', '1700000000000', '{}', null)).toThrow();
+    expect(() => signGenericHmac('secret-123', '1700000000000', '{}', '')).toThrow();
   });
 });

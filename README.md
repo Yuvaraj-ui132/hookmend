@@ -7,7 +7,7 @@
 [![Node.js >= 20.19][node-shield]][node-url]
 [![MongoDB 7 rs0][mongo-shield]][mongo-url]
 [![Redis 7 / BullMQ][redis-shield]][redis-url]
-[![Tag v2.0.0][release-shield]][release-url]
+[![Tag v2.1.0][release-shield]][release-url]
 [![MIT License][license-shield]][license-url]
 
 </div>
@@ -132,6 +132,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for collection indexes, state t
 ### Core Reliability & Security Guarantees
 
 - **Raw-Buffer HMAC Verification & Replay Guard:** Computes constant-time `crypto.timingSafeEqual` `HMAC-SHA256` signatures directly over unparsed `express.raw()` buffers before JSON parsing (`github` via `x-hub-signature-256`; `generic-hmac` via `x-gateway-signature` over `${timestamp}.${deliveryId}.${rawBody}` using exact wire bytes, `x-gateway-delivery-id` matching `/^[A-Za-z0-9_-]{8,128}$/`, and `±300s` `x-gateway-timestamp` replay checks). No legacy `${timestamp}.${rawBody}` fallback is accepted (`v2.0.0` breaking change).
+- **Zero-Downtime Secret Rotation (`v2.1.0`):** Supports an overlap window (1–168 hours, capped by `ROTATION_MAX_HOURS`) for both `github` and `generic-hmac` ingest secrets via `POST /api/sources/:id/rotation` and immediate emergency revocation via `POST /api/sources/:id/rotation/end`. Every candidate HMAC is evaluated in constant time with no early exit; `previousSecretLastUsedAt` updates are throttled to once per 60 s per source.
 - **MongoDB-First Deduplication & Reconciliation Recovery:** Persists incoming events behind a unique `{ sourceId, eventId }` index (`E11000` returns `HTTP 200 { deduplicated: true }`) prior to queue dispatch, while [`reconcileOnce`](packages/worker/src/reconcile.js) automatically sweeps unqueued `received`, `requeue_pending`, and stale `processing`/`failed` events after Redis outages or flushes.
 - **BullMQ Retries & Dead-Letter Quarantine:** Executes up to `PROCESS_EVENT_ATTEMPTS` (`5`) exponential backoff deliveries (`computeBackoff`), moving exhausted deliveries or blocked targets to `dead` with configurable TTL retention (`EVENT_TTL_DAYS`), while schema mismatches move to `quarantined` without dropping events.
 - **Connect-Time DNS-Pinned SSRF & Redirect Controls:** [`validateDownstreamUrl`](packages/common/src/downstreamUrl.js) rejects non-HTTP(S) protocols, embedded credentials, metadata hostnames, and link-local/private IPs; [`deliverEvent`](packages/worker/src/delivery.js) performs single-shot DNS pinning inside `undici.Agent` and disables redirects (`redirect: 'manual'`, rejecting `3xx` as `DOWNSTREAM_REDIRECT`).
@@ -232,6 +233,14 @@ npm audit --omit=dev --audit-level=high
 ```
 
 Docker-backed phased integration (`npm run exit-test:phase1`..`phase4`), chaos fault-injection (`npm run chaos`, documented in [`docs/CHAOS.md`](docs/CHAOS.md)), and staged load benchmarks (`npm run load-test`, documented in [`docs/PERF.md`](docs/PERF.md)) can also be run locally once Docker services are up.
+
+### Secret Rotation Procedure (Zero-Downtime)
+
+1. Store the current ingest secret under a separate previous environment variable (`>= 32` bytes) on the server.
+2. Replace the active secret environment variable with a newly generated `>= 32`-byte secret and restart the API process (required because secrets are read from `process.env`).
+3. Start the overlap window via `POST /api/sources/:id/rotation` with `{ "previousSecretEnvVar": "<PREV_VAR>", "validForHours": 24 }` (integer `1..168`, capped by `ROTATION_MAX_HOURS`).
+4. Monitor the **Sources** page badge (`Rotation active until ...`) until `previous secret last used` stops advancing as senders migrate.
+5. Let the window expire or click **End rotation** (`POST /api/sources/:id/rotation/end`) to revoke the previous secret immediately, then remove it from your environment.
 
 ### Generic HMAC Signature Contract
 

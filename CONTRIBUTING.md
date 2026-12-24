@@ -4,7 +4,7 @@ Thank you for contributing to Hookmend. This guide covers the monorepo layout, l
 
 ## Workspace Architecture
 
-Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v2.0.0`:
+Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v2.1.0`:
 
 | Package | Path | Role |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ Webhook signature adapters verify raw HTTP bytes **before** JSON parsing and ret
 
 ### Registration Checklist
 
-1. Create `packages/api/src/adapters/<adapter-name>.js` exporting `verify(rawBody, headers, secret)` (plus header constants so UI/tests stay synced).
+1. Create `packages/api/src/adapters/<adapter-name>.js` exporting `verify(rawBody, headers, secretOrCandidates, options)` (plus header constants so UI/tests stay synced). Accept either a single secret string or an ordered candidate list `[{ label: 'current', value }, { label: 'previous', value }]` using `verifyHmacCandidates` from `packages/api/src/adapters/secretCandidates.js` so all candidates are evaluated without early exit and `matchedSecret` is returned.
 2. Register the module in `ADAPTERS` inside [`packages/api/src/routes/ingest.js`](packages/api/src/routes/ingest.js).
 3. Add `<adapter-name>` to `VALID_ADAPTERS` in [`packages/api/src/routes/admin.js`](packages/api/src/routes/admin.js).
 4. Document its required headers in `ADAPTER_HEADERS` inside [`packages/dashboard/src/pages/Sources.jsx`](packages/dashboard/src/pages/Sources.jsx).
@@ -142,17 +142,19 @@ String sig = "sha256=" + HexFormat.of().formatHex(mac.doFinal(rawBodyBytes));
  * Example adapter signature contract
  * @param {Buffer} rawBody
  * @param {Record<string, string>} headers - lowercased HTTP headers
- * @param {string} secret
+ * @param {string | Array<{ label: 'current'|'previous', value: string }>} secretOrCandidates
+ * @param {{ now?: number | (() => number) }} [options]
  * @returns {Promise<{
  *   ok: boolean,
  *   eventId: string | null,
  *   eventType: string | null,
  *   timestamp: number | null,
+ *   matchedSecret: 'current' | 'previous' | null,
  *   error: string | null
  * }>}
  */
-export async function verify(rawBody, headers, secret) {
-  // Verify header presence, format, timestamp tolerance, and timingSafeEqual HMAC
+export async function verify(rawBody, headers, secretOrCandidates, options = {}) {
+  // Verify header presence, format, timestamp tolerance, and constant-time HMAC over all candidates
 }
 ```
 

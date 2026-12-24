@@ -4,10 +4,10 @@
 
 | Version | Supported |
 | ------- | --------- |
-| `2.0.x` | :white_check_mark: |
-| `< 2.0.0` | :x: |
+| `2.1.x` | :white_check_mark: |
+| `< 2.1.0` | :x: |
 
-Only the latest `2.0.x` release line receives security updates.
+Only the latest `2.1.x` release line receives security updates.
 
 ## Reporting a Vulnerability
 
@@ -23,7 +23,7 @@ Please avoid posting sensitive exploit details or private email/phone contact in
 ## Response Times
 
 - **Acknowledgement:** Maintainers aim to acknowledge private vulnerability reports within **7 days** on a best-effort basis.
-- **Remediation:** Fix timelines depend on severity and complexity; Hookmend is maintained on a best-effort basis and prioritizes active security fixes on the latest `0.4.x` release line.
+- **Remediation:** Fix timelines depend on severity and complexity; Hookmend is maintained on a best-effort basis and prioritizes active security fixes on the latest `2.1.x` release line.
 
 ## Threat Model & Implemented Controls
 
@@ -35,6 +35,7 @@ Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untru
      - `generic-hmac`: **Replay protection** — authenticates `x-gateway-delivery-id` inside `x-gateway-signature` (`HMAC-SHA256` over `${timestamp}.${deliveryId}.${rawBody}` using exact header strings and exact raw body bytes), validates `x-gateway-delivery-id` against `/^[A-Za-z0-9_-]{8,128}$/` (`400 EVENT_ID_MISSING` / `EVENT_ID_INVALID`) so signed fields cannot be split two ways, rejects the legacy `${timestamp}.${rawBody}` format, and enforces a symmetric `±TIMESTAMP_TOLERANCE_SECONDS` (`±300s` default) replay window. Same-delivery-ID retries deduplicate via `{ sourceId, eventId }`, while distinct signed events with identical bodies are stored independently.
      - `github`: **Replay protection limitation** — verifies `x-hub-signature-256` over raw body bytes alongside `x-github-delivery` and `x-github-event`. Because GitHub signs only the request body and does not authenticate `X-GitHub-Delivery` or send a signed timestamp, a captured GitHub delivery can be replayed with a modified `X-GitHub-Delivery` header. Hookmend mitigates this while the original event remains in MongoDB via `rawBodyHash` lookup and a unique partial index on `{ sourceId, bodyDedupKey }` (returning `200 { deduplicated: true }`), but that protection expires after `EVENT_TTL_DAYS` removes terminal `delivered`/`dead` events. Treat this as a known limitation and restrict GitHub ingest endpoints with IP allow-listing (GitHub Meta webhook CIDRs) at your ingress/firewall layer.
    - Secret environment variable names and values are never echoed in error responses or logs.
+   - **Ingest Secret Rotation (`v2.1.0`, `D59`):** Sources support an optional overlap window (`1..ROTATION_MAX_HOURS`, default & cap `168` hours) via `POST /api/sources/:id/rotation` and immediate emergency revoke via `POST /api/sources/:id/rotation/end`. Both adapters evaluate **every** candidate secret (`current` and active `previous`) with `HMAC-SHA256` and `crypto.timingSafeEqual` without early exit. Validation requires both secrets to be configured, `>= 32` bytes, and distinct (compared via `timingSafeEqual` on SHA-256 hashes). Responses and audit logs never expose env var names or secret values. Because secrets are read from `process.env`, introducing or updating an env var requires restarting the API process.
 
 2. **Outbound Downstream Signing (`packages/worker/src/delivery.js`)**
    - When `OUTGOING_SIGNING_SECRET` is configured, every outbound downstream `POST` carries `x-hookmend-timestamp` (epoch ms), `x-hookmend-event-id`, and `x-hookmend-signature: sha256=<hex>` (`HMAC-SHA256` over `${timestamp}.${eventId}.${rawJsonBody}` using the exact value in `x-hookmend-event-id`). Consumers must verify signatures against `${timestamp}.${eventId}.${rawBody}` (updated from legacy `${timestamp}.${rawBody}`).

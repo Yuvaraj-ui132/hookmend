@@ -613,6 +613,8 @@ Primary ingest endpoint. Parses raw body bytes specifically for HMAC verificatio
 | `GET` | `/api/sources/:id` | Get source details |
 | `PATCH` | `/api/sources/:id` | Update source configuration |
 | `DELETE` | `/api/sources/:id` | Soft-delete source (`active: false`) |
+| `POST` | `/api/sources/:id/rotation` | Start ingest secret rotation overlap window (`previousSecretEnvVar`, `validForHours` `1..168`) |
+| `POST` | `/api/sources/:id/rotation/end` | End active rotation immediately (emergency revoke, idempotent) |
 | `GET` | `/api/events` | List events (filterable by `status`, `sourceId`, `limit`, `page`) |
 | `GET` | `/api/events/:id` | Get event metadata (`payload` and `headers` excluded) |
 | `GET` | `/api/events/:id/raw-hash` | Get SHA-256 raw body hash |
@@ -636,7 +638,7 @@ The dashboard client (`packages/dashboard/src/api/client.js`) and pages interact
 | `/api/proposals/:id` | `GET` | Object `{ _id, sourceId, eventType, driftFingerprint, status, baseSchemaVersion, proposedSchema, diff: Array, affectedEventCount, aiUsed, ... }` | `packages/api/test/integration/dashboardContract.test.js` |
 | `/api/quarantine` | `GET` | Array `[{ driftFingerprint: String, sourceId: ObjectId, eventType: String, count: Number, firstSeen: Date, lastSeen: Date, proposalId: ObjectId }]` | `packages/api/test/integration/dashboardContract.test.js` |
 | `/api/schemas` | `GET` | Array `[{ _id, version: Number, eventType: String, sourceId: ObjectId, active: Boolean, schema: Object, createdAt: Date, activatedAt: Date }]` | `packages/api/test/integration/dashboardContract.test.js` |
-| `/api/sources` | `GET` | Array `[{ _id, slug: String, name: String, adapter: String, active: Boolean, downstreamUrl: String, secretEnvVar: String, createdAt: Date, updatedAt: Date }]` | `packages/api/test/integration/dashboardContract.test.js` |
+| `/api/sources` | `GET` | Array `[{ _id, slug: String, name: String, adapter: String, active: Boolean, downstreamUrl: String, hasOutgoingSecret: Boolean, rotation: { active: Boolean, validUntil: Date|null, previousSecretLastUsedAt: Date|null }, createdAt: Date, updatedAt: Date }]` | `packages/api/test/integration/dashboardContract.test.js` |
 | `/api/stats` | `GET` | Object `{ byStatus: { received, processing, delivered, quarantined, failed, dead, requeue_pending }, last24h: Array, queues: Object, pendingProposals: Number, sseClients: Number }` | `packages/api/test/integration/dashboardContract.test.js` |
 | `/api/simulate` | `POST` | Object `{ sent: Number, accepted: Number, deduplicated: Number, statuses: Object }` | `packages/api/test/integration/dashboardContract.test.js` |
 
@@ -754,16 +756,18 @@ All provider adapters export a standardized interface:
 /**
  * @param {Buffer} rawBody - Raw unparsed request body bytes
  * @param {Object} headers - Lowercased HTTP headers object
- * @param {string} secret - Secret key retrieved from environment
+ * @param {string | Array<{ label: 'current'|'previous', value: string }>} secretOrCandidates - Secret string or ordered candidate list (D59)
+ * @param {{ now?: number | (() => number) }} [options]
  * @returns {Promise<{
  *   ok: boolean,
  *   eventId: string|null,
  *   eventType: string|null,
  *   timestamp: number|null,
+ *   matchedSecret: 'current'|'previous'|null,
  *   error: string|null
  * }>}
  */
-export async function verify(rawBody, headers, secret) { ... }
+export async function verify(rawBody, headers, secretOrCandidates, options = {}) { ... }
 ```
 
 Standardized adapter error codes:
@@ -1167,6 +1171,8 @@ Event Type:
 
 - **D58**: **BREAKING (`generic-hmac` Replay Hardening, v2.0.0):** Previously `generic-hmac` signed `${timestamp}.${rawBody}`, leaving `x-gateway-delivery-id` (the deduplication key) unauthenticated so a captured request could be replayed with a different delivery ID and accepted as a new event. `generic-hmac` now signs `${timestamp}.${deliveryId}.${rawBody}` using exact header strings and raw body bytes (`Buffer.concat`), enforces `x-gateway-delivery-id` against `/^[A-Za-z0-9_-]{8,128}$/` (`EVENT_ID_MISSING` / `EVENT_ID_INVALID`, both HTTP `400`) so the signed input cannot be split two ways, and removes the legacy `${timestamp}.${rawBody}` fallback from `signGenericHmac`. The `github` adapter is unchanged because GitHub signs only the raw request body.
 
+- **D59**: **Ingest Secret Rotation with Overlap Window (v2.1.0, additive):** Adds zero-downtime secret rotation for both `github` and `generic-hmac` adapters via optional `sources` fields `previousSecretEnvVar`, `previousSecretValidUntil` (sparse index), and `previousSecretLastUsedAt` (throttled to at most one write per 60 s per source). Adapters accept either a single secret string or an ordered candidate list `[{ label: 'current', value }, { label: 'previous', value }]`, computing HMAC-SHA256 and `crypto.timingSafeEqual` over equal-length buffers for **every** candidate without early exit and returning `matchedSecret` (`'current'` or `'previous'`), stored on the event doc as `verifiedWith`. Ingest ignores `previousSecretEnvVar` silently when expired, unset, or `< 32` bytes. Admin routes `POST /api/sources/:id/rotation` (validates integer `validForHours` in `1..ROTATION_MAX_HOURS`, default & cap `168`; requires both secrets configured, `>= 32` bytes, and distinct via `timingSafeEqual` on SHA-256 hashes; returns `400 SECRET_NOT_CONFIGURED`/`SECRET_TOO_SHORT`/`SECRETS_IDENTICAL` or `409 ROTATION_ACTIVE` without leaking names or values; audits `source.rotation_started` with `{ validForHours }` only) and `POST /api/sources/:id/rotation/end` (idempotent emergency revoke clearing all three fields; audits `source.rotation_ended`) manage the lifecycle. Source responses expose only `{ active, validUntil, previousSecretLastUsedAt }`. **Limitation:** secrets are read from `process.env`, so introducing or updating an env var requires restarting the API process.
+
 ## 23. Chaos and Performance Test Infrastructure (Phase 4)
 
 ### Chaos Scenarios (C1–C7)
@@ -1198,4 +1204,4 @@ To prevent races between container shutdown and concurrent webhook ingestion, sc
 
 ---
 
-*End of SPEC.md — v2.0.0*
+*End of SPEC.md — v2.1.0*

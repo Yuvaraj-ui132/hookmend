@@ -40,6 +40,7 @@ export async function createIndexes(db) {
   const sources = db.collection('sources');
   await sources.createIndex({ slug: 1 }, { unique: true, background: true });
   await sources.createIndex({ active: 1 }, { background: true });
+  await sources.createIndex({ previousSecretValidUntil: 1 }, { sparse: true, background: true });
 
   // ── events ───────────────────────────────────────────────────────────────
   const events = db.collection('events');

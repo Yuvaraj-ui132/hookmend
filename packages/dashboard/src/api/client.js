@@ -32,6 +32,10 @@ const ERROR_MESSAGES = {
   SCHEMA_EXISTS: 'A schema already exists for this source and event type.',
   INVALID_URL: 'The downstream URL is invalid or forbidden.',
   FORBIDDEN: 'Access denied for this operation.',
+  SECRET_NOT_CONFIGURED: 'Both the current and previous secret environment variables must be configured on the server.',
+  SECRET_TOO_SHORT: 'Both secrets must be at least 32 bytes.',
+  SECRETS_IDENTICAL: 'The current and previous secrets must be different.',
+  ROTATION_ACTIVE: 'A secret rotation is already active for this source.',
 };
 
 export class ApiError extends Error {

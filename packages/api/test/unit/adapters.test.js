@@ -115,16 +115,14 @@ describe('github adapter', () => {
     });
 
     it('computes HMAC and timingSafeEqual for EVERY candidate without early exit', async () => {
+      const h = validHeaders({ 'x-hub-signature-256': sign(CURRENT, body) });
       const hmacSpy = vi.spyOn(crypto, 'createHmac');
       const eqSpy = vi.spyOn(crypto, 'timingSafeEqual');
       try {
-        const h = validHeaders({ 'x-hub-signature-256': sign(CURRENT, body) });
         const result = await verifyGithub(body, h, candidates);
         expect(result.ok).toBe(true);
         expect(result.matchedSecret).toBe('current');
-        // subtract 1 from the sign() helper call above
-        const hmacCalls = hmacSpy.mock.calls.length - 1;
-        expect(hmacCalls).toBe(2);
+        expect(hmacSpy.mock.calls.length).toBe(2);
         expect(eqSpy.mock.calls.length).toBe(2);
       } finally {
         hmacSpy.mockRestore();

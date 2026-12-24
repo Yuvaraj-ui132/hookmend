@@ -42,6 +42,16 @@ const ADAPTERS = {
 const DANGEROUS_KEYS = new Set(['__proto__']);
 const MAX_PAYLOAD_DEPTH = 20;
 const MAX_IDENTIFIER_LENGTH = 200;
+const MIN_PREVIOUS_SECRET_BYTES = 32;
+const LAST_USED_THROTTLE_MS = 60_000;
+
+function resolveClockMs(config) {
+  if (typeof config?.now === 'function') {
+    const v = config.now();
+    return v instanceof Date ? v.getTime() : Number(v);
+  }
+  return Date.now();
+}
 
 /**
  * Recursively strips `__proto__` keys and enforces max nesting depth.
@@ -145,17 +155,39 @@ export function createIngestRouter({ db, queue, config }) {
           throw new AppError('SOURCE_NOT_FOUND', `Source '${sourceSlug}' not found or inactive`, 404);
         }
 
-        // ── 4. Lookup secret ────────────────────────────────────────────────
-        const secret = process.env[source.secretEnvVar];
+        // ── 4. Lookup secret candidates (current + optional active previous) ─
+        const nowMs = resolveClockMs(config);
+        const now = new Date(nowMs);
+
+        const currentSecret = process.env[source.secretEnvVar];
         const rawNodeEnv =
           config && Object.prototype.hasOwnProperty.call(config, 'NODE_ENV')
             ? config.NODE_ENV
             : process.env.NODE_ENV;
         const isProduction = normalizeNodeEnv(rawNodeEnv) === 'production';
-        if (!secret || (isProduction && secret === 'change-me')) {
+        if (!currentSecret || (isProduction && currentSecret === 'change-me')) {
           // Log only sourceSlug, never the env var name or value
           logger.error({ sourceSlug, requestId }, 'Secret env var not configured for source');
           throw new AppError('INTERNAL_ERROR', 'An unexpected error occurred', 500);
+        }
+
+        const candidates = [{ label: 'current', value: currentSecret }];
+        if (
+          typeof source.previousSecretEnvVar === 'string' &&
+          source.previousSecretEnvVar.length > 0 &&
+          source.previousSecretValidUntil
+        ) {
+          const validUntilMs = new Date(source.previousSecretValidUntil).getTime();
+          if (Number.isFinite(validUntilMs) && validUntilMs > nowMs) {
+            const previousSecret = process.env[source.previousSecretEnvVar];
+            if (
+              typeof previousSecret === 'string' &&
+              Buffer.byteLength(previousSecret, 'utf8') >= MIN_PREVIOUS_SECRET_BYTES &&
+              !(isProduction && previousSecret === 'change-me')
+            ) {
+              candidates.push({ label: 'previous', value: previousSecret });
+            }
+          }
         }
 
         // ── 5. Verify signature ─────────────────────────────────────────────
@@ -170,10 +202,36 @@ export function createIngestRouter({ db, queue, config }) {
           throw new AppError('INVALID_JSON', 'Empty or non-buffer request body', 400);
         }
 
-        const verification = await adapter.verify(rawBody, req.headers, secret);
+        const verification = await adapter.verify(rawBody, req.headers, candidates, { now: nowMs });
 
         if (!verification.ok) {
           throw mapAdapterError(verification.error);
+        }
+
+        const verifiedWith = verification.matchedSecret || 'current';
+
+        if (verifiedWith === 'previous') {
+          const lastUsedMs = source.previousSecretLastUsedAt
+            ? new Date(source.previousSecretLastUsedAt).getTime()
+            : 0;
+          if (!lastUsedMs || !Number.isFinite(lastUsedMs) || nowMs - lastUsedMs >= LAST_USED_THROTTLE_MS) {
+            const throttleCutoff = new Date(nowMs - LAST_USED_THROTTLE_MS);
+            try {
+              await db.collection('sources').updateOne(
+                {
+                  _id: source._id,
+                  $or: [
+                    { previousSecretLastUsedAt: { $exists: false } },
+                    { previousSecretLastUsedAt: null },
+                    { previousSecretLastUsedAt: { $lte: throttleCutoff } },
+                  ],
+                },
+                { $set: { previousSecretLastUsedAt: now } }
+              );
+            } catch {
+              logger.warn({ sourceSlug, requestId }, 'Failed to record previousSecretLastUsedAt');
+            }
+          }
         }
 
         if (typeof verification.eventId !== 'string' || verification.eventId.length > MAX_IDENTIFIER_LENGTH) {
@@ -268,7 +326,6 @@ export function createIngestRouter({ db, queue, config }) {
         }
 
         // ── 8. Insert event (no expireAt field) ─────────────────────────────
-        const now = new Date();
         const eventDoc = {
           sourceId: source._id,
           sourceSlug,
@@ -278,6 +335,7 @@ export function createIngestRouter({ db, queue, config }) {
           rawBodyHash,
           payload,
           headers: safeHeaders,
+          verifiedWith,
           deliveryAttempts: 0,
           receivedAt: now,
         };

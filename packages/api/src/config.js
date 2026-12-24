@@ -52,6 +52,12 @@ function getConfig() {
       ? parsedProcessEventAttempts
       : DEFAULT_CONFIG.PROCESS_EVENT_ATTEMPTS;
 
+  const parsedRotationMaxHours = parseInt(process.env.ROTATION_MAX_HOURS ?? '', 10);
+  const ROTATION_MAX_HOURS =
+    Number.isInteger(parsedRotationMaxHours) && parsedRotationMaxHours >= 1
+      ? Math.min(parsedRotationMaxHours, 168)
+      : DEFAULT_CONFIG.ROTATION_MAX_HOURS;
+
   return {
     PORT: parseInt(process.env.PORT || '3000', 10),
     NODE_ENV,
@@ -89,6 +95,7 @@ function getConfig() {
     SIMULATOR_SOURCES: process.env.SIMULATOR_SOURCES || 'sim-payments',
     ALLOW_PRIVATE_DOWNSTREAM: process.env.ALLOW_PRIVATE_DOWNSTREAM === 'true',
     OUTGOING_SECRETS_KEY: process.env.OUTGOING_SECRETS_KEY || '',
+    ROTATION_MAX_HOURS,
   };
 }
 

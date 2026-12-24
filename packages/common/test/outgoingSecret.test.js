@@ -1,0 +1,107 @@
+import { randomBytes } from 'node:crypto';
+import { describe, it, expect } from 'vitest';
+import {
+  generateOutgoingSecret,
+  parseOutgoingSecretsKey,
+  encryptOutgoingSecret,
+  decryptOutgoingSecret,
+  assertOutgoingSecretsKeyReady,
+} from '../src/outgoingSecret.js';
+
+const KEY_A = randomBytes(32).toString('base64');
+const KEY_B = randomBytes(32).toString('base64');
+
+describe('outgoingSecret AES-256-GCM helper', () => {
+  it('generates 32-byte base64url secrets (43 chars) without duplicates', () => {
+    const s1 = generateOutgoingSecret();
+    const s2 = generateOutgoingSecret();
+    expect(s1).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(s2).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(s1).not.toBe(s2);
+  });
+
+  it('parses a valid 32-byte base64 key and rejects missing or wrong-length keys without echoing input', () => {
+    expect(parseOutgoingSecretsKey(KEY_A)).toHaveLength(32);
+
+    const shortKey = randomBytes(16).toString('base64');
+    const longKey = randomBytes(48).toString('base64');
+    for (const bad of [undefined, null, '', 'not-base64!!!', shortKey, longKey]) {
+      let caught;
+      try {
+        parseOutgoingSecretsKey(bad);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeDefined();
+      if (typeof bad === 'string' && bad.length > 0) {
+        expect(caught.message).not.toContain(bad);
+      }
+    }
+  });
+
+  it('round-trips encrypt and decrypt with a fresh random 12-byte IV each time', () => {
+    const plaintext = generateOutgoingSecret();
+    const enc1 = encryptOutgoingSecret(plaintext, KEY_A);
+    const enc2 = encryptOutgoingSecret(plaintext, KEY_A);
+
+    expect(enc1.v).toBe(1);
+    expect(Buffer.from(enc1.iv, 'base64')).toHaveLength(12);
+    expect(Buffer.from(enc1.tag, 'base64')).toHaveLength(16);
+    expect(enc1.iv).not.toBe(enc2.iv);
+    expect(enc1.ct).not.toBe(enc2.ct);
+
+    expect(decryptOutgoingSecret(enc1, KEY_A)).toBe(plaintext);
+    expect(decryptOutgoingSecret(enc2, KEY_A)).toBe(plaintext);
+  });
+
+  it('detects tampering on ciphertext, auth tag, IV, and version', () => {
+    const enc = encryptOutgoingSecret('secret-value-for-tamper-test', KEY_A);
+
+    const flipFirstByte = (b64) => {
+      const buf = Buffer.from(b64, 'base64');
+      buf[0] ^= 0xff;
+      return buf.toString('base64');
+    };
+
+    expect(() => decryptOutgoingSecret({ ...enc, ct: flipFirstByte(enc.ct) }, KEY_A)).toThrow(
+      'Failed to decrypt outgoing secret'
+    );
+    expect(() => decryptOutgoingSecret({ ...enc, tag: flipFirstByte(enc.tag) }, KEY_A)).toThrow(
+      'Failed to decrypt outgoing secret'
+    );
+    expect(() => decryptOutgoingSecret({ ...enc, iv: flipFirstByte(enc.iv) }, KEY_A)).toThrow(
+      'Failed to decrypt outgoing secret'
+    );
+    expect(() => decryptOutgoingSecret({ ...enc, v: 2 }, KEY_A)).toThrow(
+      'Unsupported encrypted outgoing secret envelope version'
+    );
+  });
+
+  it('fails closed when decrypting with the wrong key', () => {
+    const plaintext = generateOutgoingSecret();
+    const enc = encryptOutgoingSecret(plaintext, KEY_A);
+    let caught;
+    try {
+      decryptOutgoingSecret(enc, KEY_B);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeDefined();
+    expect(caught.message).toBe('Failed to decrypt outgoing secret');
+    expect(caught.message).not.toContain(plaintext);
+  });
+
+  it('assertOutgoingSecretsKeyReady allows empty DB without key and fails closed when any source has outgoingSecretEnc', async () => {
+    const emptyDb = { collection: () => ({ findOne: async () => null }) };
+    await expect(assertOutgoingSecretsKeyReady(emptyDb, '')).resolves.toBeUndefined();
+
+    const populatedDb = { collection: () => ({ findOne: async () => ({ _id: 'src1' }) }) };
+    await expect(assertOutgoingSecretsKeyReady(populatedDb, '')).rejects.toThrow(
+      'OUTGOING_SECRETS_KEY'
+    );
+    await expect(assertOutgoingSecretsKeyReady(populatedDb, randomBytes(16).toString('base64'))).rejects.toThrow(
+      'OUTGOING_SECRETS_KEY'
+    );
+    await expect(assertOutgoingSecretsKeyReady(populatedDb, KEY_A)).resolves.toBeUndefined();
+  });
+});

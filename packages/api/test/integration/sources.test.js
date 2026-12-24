@@ -6,12 +6,14 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
+import { randomBytes } from 'node:crypto';
 import request from 'supertest';
 import { createApp } from '../../src/server.js';
-import { createIndexes } from '@hookmend/common';
+import { createIndexes, decryptOutgoingSecret } from '@hookmend/common';
 
 const ADMIN_TOKEN = 'test-sources-token';
 const AUTH = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+const SECRETS_KEY = randomBytes(32).toString('base64');
 
 let replSet;
 let mongoClient;
@@ -46,6 +48,7 @@ beforeAll(async () => {
     SIMULATOR_SOURCES: 'sim-payments',
     DASHBOARD_ORIGINS: 'http://localhost:5173',
     ALLOW_PRIVATE_DOWNSTREAM: false,
+    OUTGOING_SECRETS_KEY: SECRETS_KEY,
   };
 
   app = createApp({ db, queue, config });
@@ -390,5 +393,148 @@ describe('GET /api/events/:id/raw-hash', () => {
       .get('/api/events/000000000000000000000001/raw-hash')
       .set(AUTH);
     expect(r.status).toBe(404);
+  });
+});
+
+describe('Per-source outgoing signing secret API', () => {
+  it('generates an encrypted outgoing secret once on create and hides it on GET and PATCH', async () => {
+    const res = await request(app)
+      .post('/api/sources')
+      .set(AUTH)
+      .send({
+        slug: 'per-source-a',
+        name: 'Per Source A',
+        adapter: 'generic-hmac',
+        secretEnvVar: 'INGEST_SECRET_A',
+        downstreamUrl: 'https://api.example.com/a',
+        generateOutgoingSecret: true,
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.hasOutgoingSecret).toBe(true);
+    expect(res.body.outgoingSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(res.body).not.toHaveProperty('outgoingSecretEnc');
+    expect(res.body).not.toHaveProperty('secretEnvVar');
+
+    const stored = await db.collection('sources').findOne({ slug: 'per-source-a' });
+    expect(stored.outgoingSecretEnc).toBeDefined();
+    expect(stored.outgoingSecretEnc.v).toBe(1);
+    expect(decryptOutgoingSecret(stored.outgoingSecretEnc, SECRETS_KEY)).toBe(res.body.outgoingSecret);
+
+    const listRes = await request(app).get('/api/sources').set(AUTH);
+    expect(listRes.status).toBe(200);
+    const listed = listRes.body.find((s) => s.slug === 'per-source-a');
+    expect(listed.hasOutgoingSecret).toBe(true);
+    expect(listed).not.toHaveProperty('outgoingSecret');
+    expect(listed).not.toHaveProperty('outgoingSecretEnc');
+
+    const getRes = await request(app).get(`/api/sources/${stored._id.toString()}`).set(AUTH);
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.hasOutgoingSecret).toBe(true);
+    expect(getRes.body).not.toHaveProperty('outgoingSecret');
+    expect(getRes.body).not.toHaveProperty('outgoingSecretEnc');
+
+    const patchRes = await request(app)
+      .patch(`/api/sources/${stored._id.toString()}`)
+      .set(AUTH)
+      .send({ name: 'Per Source A Renamed' });
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.hasOutgoingSecret).toBe(true);
+    expect(patchRes.body).not.toHaveProperty('outgoingSecret');
+    expect(patchRes.body).not.toHaveProperty('outgoingSecretEnc');
+
+    const audit = await db.collection('audit_log').findOne({ action: 'source.created' });
+    expect(JSON.stringify(audit)).not.toContain(res.body.outgoingSecret);
+  });
+
+  it('rotates an outgoing secret by slug, requires auth, rejects bad slugs, and hides secret from audit log', async () => {
+    await request(app)
+      .post('/api/sources')
+      .set(AUTH)
+      .send({
+        slug: 'rotate-me',
+        name: 'Rotate Me',
+        adapter: 'generic-hmac',
+        secretEnvVar: 'ROTATE_SECRET',
+        downstreamUrl: 'https://api.example.com/r',
+      });
+
+    const getBefore = await request(app).get('/api/sources?slug=rotate-me').set(AUTH);
+    expect(getBefore.body[0].hasOutgoingSecret).toBe(false);
+
+    const unauth = await request(app).post('/api/sources/rotate-me/outgoing-secret/rotate');
+    expect(unauth.status).toBe(401);
+
+    const badSlug = await request(app)
+      .post('/api/sources/BAD_SLUG!/outgoing-secret/rotate')
+      .set(AUTH);
+    expect(badSlug.status).toBe(400);
+
+    const missing = await request(app)
+      .post('/api/sources/does-not-exist/outgoing-secret/rotate')
+      .set(AUTH);
+    expect(missing.status).toBe(404);
+
+    const rot1 = await request(app)
+      .post('/api/sources/rotate-me/outgoing-secret/rotate')
+      .set(AUTH);
+    expect(rot1.status).toBe(200);
+    expect(rot1.body.slug).toBe('rotate-me');
+    expect(rot1.body.hasOutgoingSecret).toBe(true);
+    expect(rot1.body.outgoingSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    const rot2 = await request(app)
+      .post('/api/sources/rotate-me/outgoing-secret/rotate')
+      .set(AUTH);
+    expect(rot2.status).toBe(200);
+    expect(rot2.body.outgoingSecret).not.toBe(rot1.body.outgoingSecret);
+
+    const stored = await db.collection('sources').findOne({ slug: 'rotate-me' });
+    expect(decryptOutgoingSecret(stored.outgoingSecretEnc, SECRETS_KEY)).toBe(rot2.body.outgoingSecret);
+
+    const auditLogs = await db.collection('audit_log').find({ action: 'source.outgoing_secret_rotated' }).toArray();
+    expect(auditLogs).toHaveLength(2);
+    expect(JSON.stringify(auditLogs)).not.toContain(rot1.body.outgoingSecret);
+    expect(JSON.stringify(auditLogs)).not.toContain(rot2.body.outgoingSecret);
+  });
+
+  it('rejects non-boolean generateOutgoingSecret and fails closed when OUTGOING_SECRETS_KEY is missing or invalid', async () => {
+    const nonBool = await request(app)
+      .post('/api/sources')
+      .set(AUTH)
+      .send({
+        slug: 'bad-bool',
+        name: 'Bad Bool',
+        adapter: 'generic-hmac',
+        secretEnvVar: 'BAD_BOOL_SECRET',
+        downstreamUrl: 'https://api.example.com/b',
+        generateOutgoingSecret: 'yes',
+      });
+    expect(nonBool.status).toBe(400);
+
+    const noKeyApp = createApp({
+      db,
+      queue,
+      config: {
+        NODE_ENV: 'test',
+        ADMIN_API_TOKEN: ADMIN_TOKEN,
+        OUTGOING_SECRETS_KEY: '',
+        ALLOW_PRIVATE_DOWNSTREAM: false,
+      },
+    });
+    const noKeyRes = await request(noKeyApp)
+      .post('/api/sources')
+      .set(AUTH)
+      .send({
+        slug: 'no-key-src',
+        name: 'No Key',
+        adapter: 'generic-hmac',
+        secretEnvVar: 'NO_KEY_SECRET',
+        downstreamUrl: 'https://api.example.com/nk',
+        generateOutgoingSecret: true,
+      });
+    expect(noKeyRes.status).toBe(500);
+    expect(noKeyRes.body.error).toBe('OUTGOING_SECRETS_KEY_INVALID');
+    expect(await db.collection('sources').findOne({ slug: 'no-key-src' })).toBeNull();
   });
 });

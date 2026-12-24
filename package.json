@@ -1,6 +1,6 @@
 {
   "name": "hookmend",
-  "version": "0.4.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -30,6 +30,6 @@
     "ioredis": "^6.1.1"
   },
   "devDependencies": {
-    "vite": "6.4.5"
+    "vite": "6.4.6"
   }
 }

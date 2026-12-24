@@ -15,6 +15,13 @@ export { changeToSseEvent } from './sse.js';
 export { validateDownstreamUrl, isBlockedAddress } from './downstreamUrl.js';
 export { buildPaymentEvent, signGenericHmac, signOutgoingHmac } from './simulator.js';
 export { createSseWatcher } from './sseWatcher.js';
+export {
+  generateOutgoingSecret,
+  parseOutgoingSecretsKey,
+  encryptOutgoingSecret,
+  decryptOutgoingSecret,
+  assertOutgoingSecretsKeyReady,
+} from './outgoingSecret.js';
 
 import logger from './logger.js';
 export default logger;

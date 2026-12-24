@@ -206,11 +206,100 @@ describe('generic-hmac adapter', () => {
     expect(result.error).toBe('SIGNATURE_INVALID');
   });
 
+  it('returns SIGNATURE_INVALID when signature computed over legacy timestamp.body string', async () => {
+    const ts = makeTimestamp();
+    const legacySig =
+      'sha256=' + crypto.createHmac('sha256', SECRET).update(`${ts}.${body.toString()}`).digest('hex');
+    const h = validHeaders(ts, { 'x-gateway-signature': legacySig });
+    const result = await verifyGenericHmac(body, h, SECRET);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('SIGNATURE_INVALID');
+  });
+
+  it('returns SIGNATURE_INVALID when valid signature is replayed with a changed timestamp', async () => {
+    const ts = makeTimestamp();
+    const originalSig = signGenericHmac(SECRET, ts, deliveryId, body.toString());
+    const result = await verifyGenericHmac(
+      body,
+      {
+        'x-gateway-signature': originalSig,
+        'x-gateway-timestamp': String(Number(ts) + 1),
+        'x-gateway-delivery-id': deliveryId,
+        'content-type': 'application/json',
+      },
+      SECRET
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('SIGNATURE_INVALID');
+  });
+
+  it('returns SIGNATURE_INVALID when valid signature is replayed with a changed body', async () => {
+    const ts = makeTimestamp();
+    const originalSig = signGenericHmac(SECRET, ts, deliveryId, body.toString());
+    const tamperedBody = Buffer.from(JSON.stringify({ ...bodyObj, orderId: 'ord-tampered' }));
+    const result = await verifyGenericHmac(
+      tamperedBody,
+      {
+        'x-gateway-signature': originalSig,
+        'x-gateway-timestamp': ts,
+        'x-gateway-delivery-id': deliveryId,
+        'content-type': 'application/json',
+      },
+      SECRET
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('SIGNATURE_INVALID');
+  });
+
   it('rejects delivery ID containing "." with EVENT_ID_INVALID', async () => {
     const ts = makeTimestamp();
     const badId = 'part1.part2';
     const result = await verifyGenericHmac(body, validHeaders(ts, { 'x-gateway-delivery-id': badId }), SECRET);
     expect(result.ok).toBe(false);
     expect(result.error).toBe('EVENT_ID_INVALID');
+  });
+
+  it.each([
+    ['space', 'delivery 001'],
+    ['slash', 'delivery/001'],
+    ['colon', 'urn:vendor:123'],
+    ['under 8 chars', 'abc1234'],
+    ['over 128 chars', 'a'.repeat(129)],
+  ])('rejects invalid delivery ID (%s) with EVENT_ID_INVALID', async (_label, badId) => {
+    const ts = makeTimestamp();
+    const result = await verifyGenericHmac(body, validHeaders(ts, { 'x-gateway-delivery-id': badId }), SECRET);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('EVENT_ID_INVALID');
+  });
+
+  it('accepts delivery IDs of exactly 8 and 128 valid characters', async () => {
+    const ts = makeTimestamp();
+    for (const id of ['abcd_123', 'A'.repeat(128)]) {
+      const result = await verifyGenericHmac(body, validHeaders(ts, { 'x-gateway-delivery-id': id }), SECRET);
+      expect(result.ok).toBe(true);
+      expect(result.eventId).toBe(id);
+    }
+  });
+
+  it('computes HMAC over exact rawBody bytes', async () => {
+    const ts = makeTimestamp();
+    const rawBytes = Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]);
+    const sig =
+      'sha256=' +
+      crypto
+        .createHmac('sha256', SECRET)
+        .update(Buffer.concat([Buffer.from(`${ts}.${deliveryId}.`), rawBytes]))
+        .digest('hex');
+    const result = await verifyGenericHmac(
+      rawBytes,
+      {
+        'x-gateway-signature': sig,
+        'x-gateway-timestamp': ts,
+        'x-gateway-delivery-id': deliveryId,
+        'content-type': 'application/json',
+      },
+      SECRET
+    );
+    expect(result.ok).toBe(true);
   });
 });

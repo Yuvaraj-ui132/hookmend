@@ -4,10 +4,10 @@
 
 | Version | Supported |
 | ------- | --------- |
-| `0.4.x` | :white_check_mark: |
-| `< 0.4.0` | :x: |
+| `2.0.x` | :white_check_mark: |
+| `< 2.0.0` | :x: |
 
-Only the latest `0.4.x` release line on `master` receives security updates.
+Only the latest `2.0.x` release line receives security updates.
 
 ## Reporting a Vulnerability
 
@@ -32,8 +32,8 @@ Hookmend assumes untrusted internet traffic on `POST /ingest/:sourceSlug`, untru
 1. **Inbound Authentication & Replay Protection (`packages/api/src/adapters/`, `packages/api/src/routes/ingest.js`)**
    - Unparsed body bytes are captured via `express.raw()` before JSON parsing so signatures match the exact wire payload.
    - Dual adapters verify `HMAC-SHA256` digests with constant-time `crypto.timingSafeEqual`:
-     - `generic-hmac`: signs `${timestamp}.${deliveryId}.${rawBody}` (`x-gateway-signature` over `x-gateway-timestamp`, `x-gateway-delivery-id`, and raw body bytes), rejects any `x-gateway-delivery-id` containing `.` (`400 EVENT_ID_INVALID`) so signed fields stay unambiguously delimited, and enforces a symmetric `±TIMESTAMP_TOLERANCE_SECONDS` (`±300s` default) replay window. Same-delivery-ID retries deduplicate via `{ sourceId, eventId }`, while distinct signed events with identical bodies are stored independently.
-     - `github`: verifies `x-hub-signature-256` over raw body bytes alongside `x-github-delivery` and `x-github-event`. Because GitHub does not sign `x-github-delivery` or include a signed timestamp, repeated `x-github-delivery` IDs deduplicate via `{ sourceId, eventId }`, and any identical `rawBodyHash` replayed under a different `x-github-delivery` ID is rejected as `200 { deduplicated: true }` (not stored or enqueued, with a warning logged) using both `rawBodyHash` lookup and a unique partial index on `{ sourceId, bodyDedupKey }`. This body-level replay protection for `github` lasts only while the original event document remains stored (before `EVENT_TTL_DAYS` TTL expiration removes terminal `delivered`/`dead` events).
+     - `generic-hmac`: **Replay protection** — authenticates `x-gateway-delivery-id` inside `x-gateway-signature` (`HMAC-SHA256` over `${timestamp}.${deliveryId}.${rawBody}` using exact header strings and exact raw body bytes), validates `x-gateway-delivery-id` against `/^[A-Za-z0-9_-]{8,128}$/` (`400 EVENT_ID_MISSING` / `EVENT_ID_INVALID`) so signed fields cannot be split two ways, rejects the legacy `${timestamp}.${rawBody}` format, and enforces a symmetric `±TIMESTAMP_TOLERANCE_SECONDS` (`±300s` default) replay window. Same-delivery-ID retries deduplicate via `{ sourceId, eventId }`, while distinct signed events with identical bodies are stored independently.
+     - `github`: **Replay protection limitation** — verifies `x-hub-signature-256` over raw body bytes alongside `x-github-delivery` and `x-github-event`. Because GitHub signs only the request body and does not authenticate `X-GitHub-Delivery` or send a signed timestamp, a captured GitHub delivery can be replayed with a modified `X-GitHub-Delivery` header. Hookmend mitigates this while the original event remains in MongoDB via `rawBodyHash` lookup and a unique partial index on `{ sourceId, bodyDedupKey }` (returning `200 { deduplicated: true }`), but that protection expires after `EVENT_TTL_DAYS` removes terminal `delivered`/`dead` events. Treat this as a known limitation and restrict GitHub ingest endpoints with IP allow-listing (GitHub Meta webhook CIDRs) at your ingress/firewall layer.
    - Secret environment variable names and values are never echoed in error responses or logs.
 
 2. **Outbound Downstream Signing (`packages/worker/src/delivery.js`)**

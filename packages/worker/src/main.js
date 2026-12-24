@@ -12,6 +12,7 @@ import {
   createBullQueue,
   DEFAULT_CONFIG,
   normalizeNodeEnv,
+  assertOutgoingSecretsKeyReady,
 } from '@hookmend/common';
 import { createProcessEventWorker } from './process-event/index.js';
 import { createAnalyzeDriftWorker } from './analyze-drift/index.js';
@@ -76,6 +77,7 @@ export async function startWorkerApp(overrides = {}) {
         ? parsedProcessEventAttempts
         : DEFAULT_CONFIG.PROCESS_EVENT_ATTEMPTS,
     OUTGOING_SIGNING_SECRET: process.env.OUTGOING_SIGNING_SECRET || DEFAULT_CONFIG.OUTGOING_SIGNING_SECRET,
+    OUTGOING_SECRETS_KEY: process.env.OUTGOING_SECRETS_KEY || '',
     MONGO_MAX_POOL_SIZE: process.env.MONGO_MAX_POOL_SIZE
       ? parseInt(process.env.MONGO_MAX_POOL_SIZE, 10)
       : DEFAULT_CONFIG.MONGO_MAX_POOL_SIZE,
@@ -104,6 +106,9 @@ export async function startWorkerApp(overrides = {}) {
     ? null
     : await connectDb(config.MONGODB_URI, { maxPoolSize: config.MONGO_MAX_POOL_SIZE });
   const db = overrides.db || mongoClient.db();
+
+  // Fail closed if any stored source uses a per-source outgoing secret without a valid key
+  await assertOutgoingSecretsKeyReady(db, config.OUTGOING_SECRETS_KEY);
 
   const queue = overrides.queue || createBullQueue({
     redisUrl: config.REDIS_URL,

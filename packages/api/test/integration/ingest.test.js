@@ -193,6 +193,24 @@ describe('POST /ingest/:sourceSlug - github adapter happy path', () => {
 // ─── Deduplication: sequential ────────────────────────────────────────────────
 
 describe('Deduplication', () => {
+  it('byte-identical replay returns 200 deduplicated:true with 1 document and 1 job', async () => {
+    const deliveryId = `dup-exact-${Date.now()}`;
+    const body = JSON.stringify({ event: 'payment.created', orderId: 'dup-exact' });
+    const headers = makeGenericHeaders(body, SECRET, { deliveryId });
+
+    const res1 = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);
+    expect(res1.status).toBe(200);
+    expect(res1.body.deduplicated).toBe(false);
+
+    const res2 = await request.post(`/ingest/${SIM_SOURCE_SLUG}`).set(headers).send(body);
+    expect(res2.status).toBe(200);
+    expect(res2.body.deduplicated).toBe(true);
+
+    const count = await db.collection('events').countDocuments({ eventId: deliveryId });
+    expect(count).toBe(1);
+    expect(queue.jobs.length).toBe(1);
+  });
+
   it('sequential duplicate returns deduplicated:true with 1 document', async () => {
     const deliveryId = `dup-seq-${Date.now()}`;
     const body = JSON.stringify({ event: 'payment.created', orderId: 'dup-seq' });
@@ -977,20 +995,23 @@ describe('Ingest rate limits, trust proxy, IPv6 /64, and identifier bounds', () 
     expect(r4OtherSlash64.status).toBe(200);
   });
 
-  it('rejects 201-char delivery ID and event type with 400 before DB write and accepts 200-char values for both adapters', async () => {
+  it('enforces 128-char delivery ID bound for generic-hmac and 200-char bounds for eventType and github', async () => {
+    const id128 = 'd'.repeat(128);
+    const id129 = 'd'.repeat(129);
     const id200 = 'd'.repeat(200);
     const id201 = 'd'.repeat(201);
     const type200 = 'e'.repeat(200);
     const type201 = 'e'.repeat(201);
 
-    // 1. generic-hmac: 201-char deliveryId -> 400, no DB write
+    // 1. generic-hmac: 129-char deliveryId -> 400 EVENT_ID_INVALID, no DB write
     const genBody = JSON.stringify({ event: 'payment.created', orderId: 'len-gen-1' });
     const genBadId = await request
       .post(`/ingest/${SIM_SOURCE_SLUG}`)
-      .set(makeGenericHeaders(genBody, SECRET, { deliveryId: id201 }))
+      .set(makeGenericHeaders(genBody, SECRET, { deliveryId: id129 }))
       .send(genBody);
     expect(genBadId.status).toBe(400);
-    expect(await db.collection('events').countDocuments({ eventId: id201 })).toBe(0);
+    expect(genBadId.body.error).toBe('EVENT_ID_INVALID');
+    expect(await db.collection('events').countDocuments({ eventId: id129 })).toBe(0);
 
     // 2. generic-hmac: 201-char eventType -> 400, no DB write
     const genBadTypeId = `gen-bad-type-${Date.now()}`;
@@ -1002,8 +1023,8 @@ describe('Ingest rate limits, trust proxy, IPv6 /64, and identifier bounds', () 
     expect(genBadType.status).toBe(400);
     expect(await db.collection('events').countDocuments({ eventId: genBadTypeId })).toBe(0);
 
-    // 3. generic-hmac: 200-char deliveryId + 200-char eventType -> 200
-    const genOkId = `g-${id200.slice(2)}`;
+    // 3. generic-hmac: 128-char deliveryId + 200-char eventType -> 200
+    const genOkId = `g-${id128.slice(2)}`;
     const genOkBody = JSON.stringify({ event: type200, orderId: 'len-gen-ok' });
     const genOk = await request
       .post(`/ingest/${SIM_SOURCE_SLUG}`)

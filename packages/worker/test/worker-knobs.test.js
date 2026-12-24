@@ -248,7 +248,7 @@ describe('Worker fail-closed startup & MongoClient pool cap', () => {
     process.env.PROCESS_EVENT_ATTEMPTS = '2';
 
     const emptyCursor = { limit: () => ({ toArray: async () => [] }) };
-    const fakeDb = { collection: () => ({ find: () => emptyCursor }) };
+    const fakeDb = { collection: () => ({ find: () => emptyCursor, findOne: async () => null }) };
 
     try {
       const { startWorkerApp } = await import('../src/main.js');

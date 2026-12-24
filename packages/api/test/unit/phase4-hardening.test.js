@@ -599,7 +599,7 @@ describe('API Config Defaults', () => {
     process.env.ADMIN_API_TOKEN = 'test-attempts-admin-token-24chars';
     process.env.PROCESS_EVENT_ATTEMPTS = '2';
 
-    const fakeDb = { collection: () => ({}), command: vi.fn().mockResolvedValue({ ok: 1 }) };
+    const fakeDb = { collection: () => ({ findOne: async () => null }), command: vi.fn().mockResolvedValue({ ok: 1 }) };
 
     try {
       const { startApiApp } = await import('../../src/main.js');
@@ -830,7 +830,7 @@ describe('HTTP Server Slowloris Timeouts', () => {
     const prevToken = process.env.ADMIN_API_TOKEN;
     process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_timeout_test';
     process.env.ADMIN_API_TOKEN = 'test-timeout-admin-token-24chars';
-    const fakeDb = { collection: () => ({}), command: vi.fn().mockResolvedValue({ ok: 1 }) };
+    const fakeDb = { collection: () => ({ findOne: async () => null }), command: vi.fn().mockResolvedValue({ ok: 1 }) };
     const fakeQueue = {
       enqueue: vi.fn(),
       ping: vi.fn().mockResolvedValue(true),

@@ -93,7 +93,7 @@ function mapAdapterError(error) {
     case 'EVENT_ID_MISSING':
       return new AppError('EVENT_ID_MISSING', 'Missing delivery ID header', 400);
     case 'EVENT_ID_INVALID':
-      return new AppError('EVENT_ID_INVALID', 'Delivery ID must not contain "."', 400);
+      return new AppError('EVENT_ID_INVALID', 'Delivery ID must match /^[A-Za-z0-9_-]{8,128}$/', 400);
     default:
       return new AppError('INTERNAL_ERROR', 'Adapter verification failed', 500);
   }

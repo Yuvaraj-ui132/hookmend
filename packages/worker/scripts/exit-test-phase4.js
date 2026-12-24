@@ -214,15 +214,17 @@ async function main() {
       currency: 'USD',
       padding: 'x'.repeat(1024), // 1KB > 512 bytes MAX_BODY_SIZE
     });
-    const largeTimestamp = Math.floor(Date.now() / 1000);
-    const largeSignature = signGenericHmac(largePayload, secretValue, largeTimestamp);
+    const largeTimestamp = String(Date.now());
+    const largeDeliveryId = 'del_large_payload_test_p4';
+    const largeSignature = signGenericHmac(secretValue, largeTimestamp, largePayload, largeDeliveryId);
 
     const resA = await fetch(`${apiBase}/ingest/${SLUG}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-signature': largeSignature,
-        'x-timestamp': String(largeTimestamp),
+        'x-gateway-signature': largeSignature,
+        'x-gateway-timestamp': largeTimestamp,
+        'x-gateway-delivery-id': largeDeliveryId,
       },
       body: largePayload,
     });

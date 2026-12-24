@@ -11,19 +11,18 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
 /**
- * Signs `${timestamp}.${deliveryId}.${rawBodyString}` (or `${timestamp}.${rawBodyString}`
- * when `deliveryId` is omitted) using HMAC-SHA256.
+ * Signs `${timestamp}.${deliveryId}.${rawBodyString}` using HMAC-SHA256.
  * @param {string} secret
  * @param {string|number} timestamp - ms epoch
  * @param {string} rawBodyString - JSON string of the body
- * @param {string|null} [deliveryId=null]
+ * @param {string} deliveryId - required x-gateway-delivery-id value
  * @returns {string} "sha256=<hex>"
  */
-export function signGenericHmac(secret, timestamp, rawBodyString, deliveryId = null) {
-  const signingInput =
-    deliveryId !== null && deliveryId !== undefined && deliveryId !== ''
-      ? `${timestamp}.${deliveryId}.${rawBodyString}`
-      : `${timestamp}.${rawBodyString}`;
+export function signGenericHmac(secret, timestamp, rawBodyString, deliveryId) {
+  if (typeof deliveryId !== 'string' || deliveryId.length === 0) {
+    throw new Error('deliveryId is required for signGenericHmac');
+  }
+  const signingInput = `${timestamp}.${deliveryId}.${rawBodyString}`;
   const hex = createHmac('sha256', secret).update(signingInput).digest('hex');
   return `sha256=${hex}`;
 }

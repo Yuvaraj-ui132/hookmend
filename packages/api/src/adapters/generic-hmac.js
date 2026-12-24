@@ -16,8 +16,7 @@ export const SIG_HEADER = 'x-gateway-signature';
 export const TS_HEADER = 'x-gateway-timestamp';
 export const DELIVERY_HEADER = 'x-gateway-delivery-id';
 const SIG_RE = /^sha256=[0-9a-f]{64}$/;
-
-const TOLERANCE_MS = parseInt(process.env.TIMESTAMP_TOLERANCE_SECONDS || '300', 10) * 1000;
+const DELIVERY_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
 export async function verify(rawBody, headers, secret) {
   const sigHeader = headers[SIG_HEADER];
@@ -50,16 +49,16 @@ export async function verify(rawBody, headers, secret) {
   if (!deliveryId) {
     return fail('EVENT_ID_MISSING');
   }
-  if (typeof deliveryId !== 'string' || deliveryId.includes('.')) {
+  if (typeof deliveryId !== 'string' || !DELIVERY_ID_RE.test(deliveryId)) {
     return fail('EVENT_ID_INVALID');
   }
 
-  // Compute expected HMAC over "${timestamp}.${deliveryId}.${rawBody}"
-  const signingInput = `${tsHeader}.${deliveryId}.${rawBody.toString()}`;
+  // Compute expected HMAC over "${timestamp}.${deliveryId}.${rawBody}" using exact raw bytes
+  const signingInput = Buffer.concat([Buffer.from(`${tsHeader}.${deliveryId}.`), rawBody]);
   const expected = createHmac('sha256', secret).update(signingInput).digest();
   const received = Buffer.from(sigHeader.slice(7), 'hex'); // strip "sha256="
 
-  if (!timingSafeEqual(expected, received)) {
+  if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
     return fail('SIGNATURE_INVALID');
   }
 

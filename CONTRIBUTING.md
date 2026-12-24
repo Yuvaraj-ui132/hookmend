@@ -4,7 +4,7 @@ Thank you for contributing to Hookmend. This guide covers the monorepo layout, l
 
 ## Workspace Architecture
 
-Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v0.4.0`:
+Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v0.5.0`:
 
 | Package | Path | Role |
 | --- | --- | --- |
@@ -105,7 +105,37 @@ Webhook signature adapters verify raw HTTP bytes **before** JSON parsing and ret
 - **No secret leakage:** Never log `secret`, raw signature headers, or env var names (`source.secretEnvVar`), and return only standardized error codes:
   - `SIGNATURE_MISSING`, `SIGNATURE_FORMAT`, `SIGNATURE_INVALID`
   - `TIMESTAMP_MISSING`, `TIMESTAMP_INVALID`, `TIMESTAMP_STALE`
-  - `EVENT_ID_MISSING`
+  - `EVENT_ID_MISSING`, `EVENT_ID_INVALID`
+
+### `generic-hmac` Signature Contract
+
+`generic-hmac` requires:
+- `x-gateway-timestamp`: epoch milliseconds decimal string (checked symmetrically within `±TIMESTAMP_TOLERANCE_SECONDS`).
+- `x-gateway-delivery-id`: matches `/^[A-Za-z0-9_-]{8,128}$/` (`EVENT_ID_MISSING` if absent, `EVENT_ID_INVALID` if malformed).
+- `x-gateway-signature`: `sha256=<64 lowercase hex>` of `HMAC-SHA256(secret, "${timestamp}.${deliveryId}.${rawBody}")` using the exact header strings and exact raw body bytes. The legacy `${timestamp}.${rawBody}` format is rejected.
+
+```js
+// Node.js (node:crypto)
+import { createHmac } from 'node:crypto';
+const sig = 'sha256=' + createHmac('sha256', secret)
+  .update(Buffer.concat([Buffer.from(`${timestamp}.${deliveryId}.`), rawBodyBytes]))
+  .digest('hex');
+```
+
+```python
+# Python (stdlib hmac, hashlib)
+import hashlib, hmac
+payload = f"{timestamp}.{delivery_id}.".encode("utf-8") + raw_body_bytes
+sig = "sha256=" + hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+```
+
+```java
+// Java (javax.crypto.Mac)
+Mac mac = Mac.getInstance("HmacSHA256");
+mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+mac.update((timestamp + "." + deliveryId + ".").getBytes(StandardCharsets.UTF_8));
+String sig = "sha256=" + HexFormat.of().formatHex(mac.doFinal(rawBodyBytes));
+```
 
 ```javascript
 /**

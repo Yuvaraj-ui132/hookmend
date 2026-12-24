@@ -589,6 +589,8 @@ Primary ingest endpoint. Parses raw body bytes specifically for HMAC verificatio
 
 | Status | Code | Condition | Error Code |
 |--------|------|-----------|------------|
+| 400 | Bad Request | Missing `x-gateway-delivery-id` or `x-github-delivery` header | `EVENT_ID_MISSING` |
+| 400 | Bad Request | `x-gateway-delivery-id` fails `/^[A-Za-z0-9_-]{8,128}$/` (or exceeds max length) | `EVENT_ID_INVALID` |
 | 400 | Bad Request | Missing or non-numeric timestamp header | `INVALID_TIMESTAMP` |
 | 400 | Bad Request | Invalid JSON body despite valid signature | `INVALID_JSON` |
 | 401 | Unauthorized | Missing signature header | `SIGNATURE_MISSING` |
@@ -765,7 +767,7 @@ export async function verify(rawBody, headers, secret) { ... }
 ```
 
 Standardized adapter error codes:
-`SIGNATURE_MISSING`, `SIGNATURE_FORMAT`, `SIGNATURE_INVALID`, `TIMESTAMP_MISSING`, `TIMESTAMP_INVALID`, `TIMESTAMP_STALE`, `EVENT_ID_MISSING`.
+`SIGNATURE_MISSING`, `SIGNATURE_FORMAT`, `SIGNATURE_INVALID`, `TIMESTAMP_MISSING`, `TIMESTAMP_INVALID`, `TIMESTAMP_STALE`, `EVENT_ID_MISSING`, `EVENT_ID_INVALID`.
 
 ### Adapter: `github` (`src/adapters/github.js`)
 - **Signature Header:** `x-hub-signature-256`
@@ -780,8 +782,8 @@ Standardized adapter error codes:
 - **Signature Header:** `x-gateway-signature`
 - **Format:** `sha256=<64-hex-chars>` (hex component validated against `/^[0-9a-f]{64}$/`)
 - **Timestamp Header:** `x-gateway-timestamp` (epoch milliseconds decimal string)
-- **Delivery ID Header:** `x-gateway-delivery-id`
-- **Contract:** Signs `${timestamp}.${deliveryId}.${rawBody}` (concatenated timestamp, dot separator, delivery ID, dot separator, and raw body buffer). This is intentionally stricter than YouPI to guarantee replay resistance.
+- **Delivery ID Header:** `x-gateway-delivery-id` (must match `/^[A-Za-z0-9_-]{8,128}$/`; missing returns `EVENT_ID_MISSING` / HTTP `400`, invalid returns `EVENT_ID_INVALID` / HTTP `400`)
+- **Contract:** Signs `${timestamp}.${deliveryId}.${rawBody}` using the exact header values as received and the exact raw body bytes (`Buffer.concat`). The legacy `${timestamp}.${rawBody}` format is not accepted. Restricting `x-gateway-delivery-id` to `[A-Za-z0-9_-]{8,128}` prevents delimiter ambiguity (no `.`, spaces, or slashes).
 - **Tolerance Check:** Absolute difference `Math.abs(Date.now() - timestampMs) > (TIMESTAMP_TOLERANCE_SECONDS * 1000)`. Rejects both past-stale and future timestamps with `TIMESTAMP_STALE`.
 - **Event Type:** Read from parsed body `payload.event` after verification succeeds.
 
@@ -1163,6 +1165,8 @@ Event Type:
   - **Error Codes and Data Scrubbing**: Blocked destination addresses, embedded user credentials (`user:pass@host`), and non-http(s) schemes fail with non-retryable code `DOWNSTREAM_BLOCKED`. Events immediately transition to `dead` status, setting `lastError.code` to `DOWNSTREAM_BLOCKED` or `DOWNSTREAM_REDIRECT`. The `lastError.message` is sanitized to prevent leaking internal IPs, hostnames, or credentials. DNS resolution failures (`ENOTFOUND`, `EAI_AGAIN`) remain retryable network errors (`DOWNSTREAM_NETWORK`).
   - **Dev & Test Environments**: In non-production environments (`NODE_ENV !== 'production'`) or when `ALLOW_PRIVATE_DOWNSTREAM=true`, loopback destinations (`127.0.0.1`, `localhost`) are permitted so that integration, exit tests, and chaos suites can communicate with local receivers.
 
+- **D58**: **BREAKING (`generic-hmac` Replay Hardening, v0.5.0):** Previously `generic-hmac` signed `${timestamp}.${rawBody}`, leaving `x-gateway-delivery-id` (the deduplication key) unauthenticated so a captured request could be replayed with a different delivery ID and accepted as a new event. `generic-hmac` now signs `${timestamp}.${deliveryId}.${rawBody}` using exact header strings and raw body bytes (`Buffer.concat`), enforces `x-gateway-delivery-id` against `/^[A-Za-z0-9_-]{8,128}$/` (`EVENT_ID_MISSING` / `EVENT_ID_INVALID`, both HTTP `400`) so the signed input cannot be split two ways, and removes the legacy `${timestamp}.${rawBody}` fallback from `signGenericHmac`. The `github` adapter is unchanged because GitHub signs only the raw request body.
+
 ## 23. Chaos and Performance Test Infrastructure (Phase 4)
 
 ### Chaos Scenarios (C1–C7)
@@ -1194,4 +1198,4 @@ To prevent races between container shutdown and concurrent webhook ingestion, sc
 
 ---
 
-*End of SPEC.md — v0.4.0*
+*End of SPEC.md — v0.5.0*

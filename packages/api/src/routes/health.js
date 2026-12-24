@@ -54,7 +54,7 @@ export function createHealthRouter({ db, queue, config, watcher = null, sseClien
       redis: redisStatus,
       sse: sseStatus,
       sseClients: typeof sseClientCount === 'function' ? sseClientCount() : 0,
-      version: config.VERSION || '0.4.0',
+      version: config.VERSION || '0.5.0',
       timestamp: new Date().toISOString(),
     };
 

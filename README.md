@@ -72,7 +72,35 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for collection indexes, state t
 
 ## Core Reliability & Security Guarantees
 
-- **Raw-Buffer HMAC Verification & Replay Guard:** Computes constant-time `crypto.timingSafeEqual` `HMAC-SHA256` signatures directly over unparsed `express.raw()` buffers before JSON parsing (`github` via `x-hub-signature-256`; `generic-hmac` via `x-gateway-signature` + `±300s` `x-gateway-timestamp` replay checks).
+- **Raw-Buffer HMAC Verification & Replay Guard:** Computes constant-time `crypto.timingSafeEqual` `HMAC-SHA256` signatures directly over unparsed `express.raw()` buffers before JSON parsing (`github` via `x-hub-signature-256`; `generic-hmac` via `x-gateway-signature` over `${timestamp}.${deliveryId}.${rawBody}` using exact wire bytes, `x-gateway-delivery-id` matching `/^[A-Za-z0-9_-]{8,128}$/`, and `±300s` `x-gateway-timestamp` replay checks). No legacy `${timestamp}.${rawBody}` fallback is accepted.
+
+### Generic HMAC Signature Contract
+
+Senders using `generic-hmac` must send `x-gateway-timestamp` (epoch ms string), `x-gateway-delivery-id` (matching `/^[A-Za-z0-9_-]{8,128}$/`), and `x-gateway-signature: sha256=<64 lowercase hex>` computed over `${timestamp}.${deliveryId}.${rawBody}` using standard libraries only (synthetic values shown):
+
+```js
+// Node.js (node:crypto)
+import { createHmac } from 'node:crypto';
+const sig = 'sha256=' + createHmac('sha256', secret)
+  .update(Buffer.concat([Buffer.from(`${timestamp}.${deliveryId}.`), rawBodyBytes]))
+  .digest('hex');
+```
+
+```python
+# Python (stdlib hmac, hashlib)
+import hashlib, hmac
+payload = f"{timestamp}.{delivery_id}.".encode("utf-8") + raw_body_bytes
+sig = "sha256=" + hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+```
+
+```java
+// Java (javax.crypto.Mac)
+Mac mac = Mac.getInstance("HmacSHA256");
+mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+mac.update((timestamp + "." + deliveryId + ".").getBytes(StandardCharsets.UTF_8));
+byte[] digest = mac.doFinal(rawBodyBytes);
+String sig = "sha256=" + HexFormat.of().formatHex(digest);
+```
 - **MongoDB-First Deduplication & Reconciliation Recovery:** Persists incoming events behind a unique `{ sourceId, eventId }` index (`E11000` returns `HTTP 200 { deduplicated: true }`) prior to queue dispatch, while [`reconcileOnce`](packages/worker/src/reconcile.js) automatically sweeps unqueued `received`, `requeue_pending`, and stale `processing`/`failed` events after Redis outages or flushes.
 - **BullMQ Retries & Dead-Letter Quarantine:** Executes up to `PROCESS_EVENT_ATTEMPTS` (`5`) exponential backoff deliveries (`computeBackoff`), moving exhausted deliveries or blocked targets to `dead` with configurable TTL retention (`EVENT_TTL_DAYS`), while schema mismatches move to `quarantined` without dropping events.
 - **Connect-Time DNS-Pinned SSRF & Redirect Controls:** [`validateDownstreamUrl`](packages/common/src/downstreamUrl.js) rejects non-HTTP(S) protocols, embedded credentials, metadata hostnames, and link-local/private IPs; [`deliverEvent`](packages/worker/src/delivery.js) performs single-shot DNS pinning inside `undici.Agent` and disables redirects (`redirect: 'manual'`, rejecting `3xx` as `DOWNSTREAM_REDIRECT`).

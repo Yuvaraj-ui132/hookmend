@@ -9,7 +9,7 @@ Verified against `hookmend` `v1.1.0` (single-container `start-cloud.js` entrypoi
 - **Required headers (`generic-hmac`):**
   - `content-type: application/json`
   - `x-gateway-timestamp`: Unix epoch **milliseconds** (`Date.now()`). Rejected with `401 TIMESTAMP_STALE` if `|Date.now() - Number(header)| > TIMESTAMP_TOLERANCE_SECONDS * 1000` (default `300` s = `±5` min). Non-numeric/missing returns `400 INVALID_TIMESTAMP`.
-  - `x-gateway-delivery-id`: unique event/delivery ID used for MongoDB deduplication (`{ sourceId, eventId }`). Required, max `200` chars, **must not contain `.`** (`400 EVENT_ID_MISSING` / `EVENT_ID_INVALID`).
+  - `x-gateway-delivery-id`: unique event/delivery ID used for MongoDB deduplication (`{ sourceId, eventId }`). Required, must match `/^[A-Za-z0-9_-]{8,128}$/` (`400 EVENT_ID_MISSING` / `EVENT_ID_INVALID`).
   - `x-gateway-signature`: `sha256=<64-char-lowercase-hex>` computed as:
     `HMAC-SHA256(secret, "${timestamp}.${deliveryId}.${rawBody}")`
 - **Event type:** Read from JSON body field `event` (required string, max `200` chars; `400 INVALID_PAYLOAD` if missing/too long).

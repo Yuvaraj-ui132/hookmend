@@ -161,7 +161,7 @@ describe('Dashboard Auth & UI Components (D43, D46)', () => {
       });
 
       expect(screen.getByText('github')).toBeInTheDocument();
-      expect(screen.getByText('GITHUB_WEBHOOK_SECRET')).toBeInTheDocument();
+      expect(screen.queryByText('GITHUB_WEBHOOK_SECRET')).not.toBeInTheDocument();
       expect(screen.getByText('https://internal.corp/webhook')).toBeInTheDocument();
     });
 

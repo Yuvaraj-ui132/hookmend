@@ -12,14 +12,14 @@
   "dependencies": {
     "@google/genai": "^2.30.0",
     "@hookmend/common": "*",
-    "bullmq": "^6.7.14",
-    "ioredis": "^6.1.1",
+    "bullmq": "^6.9.0",
+    "ioredis": "^6.2.0",
     "mongodb": "^7.10.0",
     "pino": "^9.5.0",
     "undici": "^7.30.2"
   },
   "devDependencies": {
-    "mongodb-memory-server": "^12.0.0",
+    "mongodb-memory-server": "^12.1.0",
     "vitest": "^5.1.2"
   }
 }

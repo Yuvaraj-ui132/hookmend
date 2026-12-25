@@ -16,7 +16,7 @@
     "express-rate-limit": "^7.4.1",
     "mongodb": "^7.10.0",
     "nanoid": "^5.0.7",
-    "pino": "^9.5.0"
+    "pino": "^10.4.0"
   },
   "devDependencies": {
     "mongodb-memory-server": "^12.1.0",

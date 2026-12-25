@@ -15,7 +15,7 @@
     "bullmq": "^6.9.0",
     "ioredis": "^6.2.0",
     "mongodb": "^7.10.0",
-    "pino": "^9.5.0",
+    "pino": "^10.4.0",
     "undici": "^7.30.2"
   },
   "devDependencies": {

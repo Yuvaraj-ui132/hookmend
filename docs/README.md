@@ -4,7 +4,7 @@ This directory contains technical specifications, architecture decisions, and ex
 
 ## Core Documents
 
-- [Specification (SPEC.md)](SPEC.md): Full technical specification (v0.4.0), covering system architecture, schemas, API contracts, adapter interfaces, and decision log (D1–D57).
+- [Specification (SPEC.md)](SPEC.md): Full technical specification (v2.1.2), covering system architecture, schemas, API contracts, adapter interfaces, and decision log (D1–D60).
 - [Configuration Reference (CONFIG.md)](CONFIG.md): Complete list of environment variables, defaults, and operational tuning knobs.
 - [Chaos Test Suite (CHAOS.md)](CHAOS.md): Fault injection scenarios, test matrix, observed recovery times, and reproduction instructions for scenarios C1 through C7.
 - [Integration Guide (INTEGRATION.md)](INTEGRATION.md): Pushing events, managing sources, outgoing delivery, SSRF rules, and Compose setup.

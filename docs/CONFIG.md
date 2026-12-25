@@ -16,10 +16,15 @@ All Hookmend configuration is driven by environment variables (see [`.env.exampl
 | `INGEST_RATE_LIMIT_MAX` | `100` | Maximum ingest requests per client/source (`slug:ip`, IPv6 `/64`) per window. |
 | `INGEST_IP_RATE_LIMIT_MAX` | `5x INGEST_RATE_LIMIT_MAX` (`500`) | IP-only ingest rate limit per window (runs before per-source limiter and body read, IPv6 `/64`). |
 | `INGEST_RATE_LIMIT_WINDOW_MS` | `60000` | Ingest rate limiter window duration (ms). |
+| `ADMIN_RATE_LIMIT_MAX` | `120` | Maximum administrative `/api/*` requests per client IP per window. |
+| `ADMIN_RATE_LIMIT_WINDOW_MS` | `60000` | Administrative `/api/*` rate limiter window duration (ms). |
+| `HEALTH_CACHE_MS` | `2000` | Cache TTL for `GET /health` responses (ms; `0` disables caching). |
+| `MONGO_MAX_POOL_SIZE` | `5` | Maximum MongoDB connection pool size for API and worker clients. |
 | `EVENT_TTL_DAYS` | `14` | TTL retention period for terminal `delivered` and `dead` events (days). |
 | `LOG_LEVEL` | `info` | Pino logger level (`debug`, `info`, `warn`, `error`). |
 | `GITHUB_WEBHOOK_SECRET` | `change-me` | Shared HMAC secret for the seeded `github-main` source. |
 | `SIM_WEBHOOK_SECRET` | `change-me` | Shared HMAC secret for the seeded `sim-payments` source. |
+| `ROTATION_MAX_HOURS` | `168` | Maximum ingest secret rotation overlap window in hours (capped at `168`). |
 
 ## Redis, Queues & Worker Delivery
 
@@ -34,6 +39,7 @@ All Hookmend configuration is driven by environment variables (see [`.env.exampl
 | `DOWNSTREAM_TIMEOUT_MS` | `10000` | Downstream HTTP delivery request timeout (ms). |
 | `ALLOW_PRIVATE_DOWNSTREAM` | `false` | Allow loopback/private IPs downstream (development/test only). |
 | `OUTGOING_SIGNING_SECRET` | *(empty string)* | When set, signs downstream POSTs with `x-hookmend-signature` (`HMAC-SHA256` over `${timestamp}.${eventId}.${rawBody}` using `x-hookmend-event-id`; consumers must include `x-hookmend-event-id` in verification). |
+| `OUTGOING_SECRETS_KEY` | *(empty string)* | Optional AES-256-GCM master key (32 bytes, canonical base64) for encrypting per-source outgoing signing secrets. Required at startup if any source stores `outgoingSecretEnc`, or when generating/rotating one. |
 | `RECONCILE_INTERVAL_MS` | `300000` | Background reconciliation scan interval (ms). |
 | `RECONCILE_MIN_AGE_MS` | `60000` | Minimum event age before reconciliation sweeps pick it up (ms). |
 | `RECONCILE_BATCH` | `500` | Batch size per reconciliation pass. |

@@ -383,6 +383,8 @@ export async function processEvent({ job, db, deps }) {
       errorMsg = 'Delivery blocked: downstream address is forbidden';
     } else if (deliveryErr?.code === 'DOWNSTREAM_REDIRECT') {
       errorMsg = 'Downstream redirect is forbidden';
+    } else if (deliveryErr?.code === 'OUTGOING_SECRET_DECRYPT_FAILED') {
+      errorMsg = 'Outgoing signing secret could not be decrypted';
     }
 
     const errorCode = deliveryErr

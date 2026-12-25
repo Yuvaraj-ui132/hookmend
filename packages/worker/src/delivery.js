@@ -45,7 +45,11 @@ export function computeBackoff(attemptsMade, baseMs = 1000, maxMs = 30000) {
  * @returns {{ delivered: boolean, retryable: boolean }}
  */
 export function classifyDeliveryResponse(status, { networkError = false, error = null } = {}) {
-  if (error?.code === 'DOWNSTREAM_BLOCKED' || error?.code === 'DOWNSTREAM_REDIRECT') {
+  if (
+    error?.code === 'DOWNSTREAM_BLOCKED' ||
+    error?.code === 'DOWNSTREAM_REDIRECT' ||
+    error?.code === 'OUTGOING_SECRET_DECRYPT_FAILED'
+  ) {
     return { delivered: false, retryable: false };
   }
   if (status >= 300 && status < 400) {
@@ -311,7 +315,17 @@ export async function deliverEvent({
   let signingSecret;
   if (source?.outgoingSecretEnc) {
     const secretsKey = config.OUTGOING_SECRETS_KEY ?? process.env.OUTGOING_SECRETS_KEY;
-    signingSecret = decryptOutgoingSecret(source.outgoingSecretEnc, secretsKey);
+    try {
+      signingSecret = decryptOutgoingSecret(source.outgoingSecretEnc, secretsKey);
+    } catch (err) {
+      const msg = err?.message?.includes('OUTGOING_SECRETS_KEY')
+        ? 'Failed to decrypt outgoing secret: OUTGOING_SECRETS_KEY is missing or invalid'
+        : 'Failed to decrypt outgoing secret';
+      const decryptErr = new Error(msg);
+      decryptErr.code = 'OUTGOING_SECRET_DECRYPT_FAILED';
+      decryptErr.retryable = false;
+      throw decryptErr;
+    }
   } else {
     signingSecret = config.OUTGOING_SIGNING_SECRET ?? process.env.OUTGOING_SIGNING_SECRET;
   }

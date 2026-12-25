@@ -430,6 +430,33 @@ describe('Missing secretEnvVar', () => {
     // Must not leak the env var name
     expect(JSON.stringify(res.body)).not.toContain('THIS_ENV_VAR_DOES_NOT_EXIST_AT_ALL');
   });
+
+  it('continues to ingest for a pre-existing source whose stored secretEnvVar does not end with _SECRET', async () => {
+    const legacyVar = 'LEGACY_INGEST_KEY_VALUE';
+    process.env[legacyVar] = SECRET;
+    try {
+      const now = new Date();
+      await db.collection('sources').insertOne({
+        slug: 'test-legacy-env',
+        name: 'Legacy Env Source',
+        adapter: 'generic-hmac',
+        secretEnvVar: legacyVar,
+        downstreamUrl: 'http://localhost:4001/receive',
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const body = JSON.stringify({ event: 'payment.created', orderId: 'legacy-1' });
+      const res = await request
+        .post('/ingest/test-legacy-env')
+        .set(makeGenericHeaders(body, SECRET))
+        .send(body);
+      expect(res.status).toBe(200);
+      expect(res.body.ok).toBe(true);
+    } finally {
+      delete process.env[legacyVar];
+    }
+  });
 });
 
 // ─── Oversized body ──────────────────────────────────────────────────────────

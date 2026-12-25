@@ -126,4 +126,25 @@ describe('CORS middleware', () => {
     expect(allowHeaders.toLowerCase()).toContain('authorization');
     expect(allowHeaders.toLowerCase()).toContain('content-type');
   });
+
+  it('skips OPTIONS preflight from /api rate limiter so preflights still return 204 when exhausted', async () => {
+    const limitedApp = createApp({
+      db,
+      queue,
+      config: {
+        NODE_ENV: 'test',
+        ADMIN_API_TOKEN: ADMIN_TOKEN,
+        DASHBOARD_ORIGINS: ALLOWED_ORIGIN,
+        ADMIN_RATE_LIMIT_MAX: 1,
+        ADMIN_RATE_LIMIT_WINDOW_MS: 60000,
+      },
+    });
+    expect((await request(limitedApp).get('/api/stats').set(AUTH)).status).toBe(200);
+    expect((await request(limitedApp).get('/api/stats').set(AUTH)).status).toBe(429);
+    const opt = await request(limitedApp)
+      .options('/api/stats')
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Access-Control-Request-Method', 'GET');
+    expect(opt.status).toBe(204);
+  });
 });

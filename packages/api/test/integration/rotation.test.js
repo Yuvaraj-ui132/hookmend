@@ -253,6 +253,41 @@ describe('Secret rotation with overlap window (D59)', () => {
       expect(conflict.body.error).toBe('ROTATION_ACTIVE');
     });
 
+    it('rejects reserved platform env var names and names not ending in _SECRET without echoing', async () => {
+      for (const badPrev of [
+        'ADMIN_API_TOKEN',
+        'MONGODB_URI',
+        'OUTGOING_SECRETS_KEY',
+        'OUTGOING_SIGNING_SECRET',
+        'PREV_WITHOUT_SUFFIX',
+      ]) {
+        const res = await request
+          .post(`/api/sources/${simSourceId}/rotation`)
+          .set(AUTH)
+          .send({ previousSecretEnvVar: badPrev, validForHours: 2 });
+        expect(res.status, `expected 400 for ${badPrev}`).toBe(400);
+        expect(res.body.error).toBe('INVALID_PAYLOAD');
+        expect(JSON.stringify(res.body)).not.toContain(badPrev);
+      }
+    });
+
+    it('allows only one winner on concurrent POST /api/sources/:id/rotation race', async () => {
+      const [r1, r2] = await Promise.all([
+        request
+          .post(`/api/sources/${simSourceId}/rotation`)
+          .set(AUTH)
+          .send({ previousSecretEnvVar: PREV_ENV, validForHours: 4 }),
+        request
+          .post(`/api/sources/${simSourceId}/rotation`)
+          .set(AUTH)
+          .send({ previousSecretEnvVar: PREV_ENV, validForHours: 4 }),
+      ]);
+      const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 409]);
+      const conflict = r1.status === 409 ? r1 : r2;
+      expect(conflict.body.error).toBe('ROTATION_ACTIVE');
+    });
+
     it('respects ROTATION_MAX_HOURS cap from config', async () => {
       const cappedReq = supertest(buildApp({ ROTATION_MAX_HOURS: 12 }));
       const over = await cappedReq

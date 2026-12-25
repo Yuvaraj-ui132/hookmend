@@ -286,4 +286,28 @@ describe('Worker fail-closed startup & MongoClient pool cap', () => {
       else process.env.REDIS_URL = prevRedis;
     }
   });
+
+  it('fails closed in startWorkerApp when DB has outgoingSecretEnc and OUTGOING_SECRETS_KEY is missing or invalid', async () => {
+    const dbWithSecret = {
+      collection: () => ({ findOne: async () => ({ _id: 'src_enc_1' }) }),
+    };
+    const { startWorkerApp } = await import('../src/main.js');
+    await expect(
+      startWorkerApp({
+        db: dbWithSecret,
+        queue: { enqueue: vi.fn(), close: vi.fn() },
+        config: { NODE_ENV: 'test', LOG_LEVEL: 'silent', OUTGOING_SECRETS_KEY: '' },
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      })
+    ).rejects.toThrow(/OUTGOING_SECRETS_KEY/);
+
+    await expect(
+      startWorkerApp({
+        db: dbWithSecret,
+        queue: { enqueue: vi.fn(), close: vi.fn() },
+        config: { NODE_ENV: 'test', LOG_LEVEL: 'silent', OUTGOING_SECRETS_KEY: 'bad-key' },
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      })
+    ).rejects.toThrow(/OUTGOING_SECRETS_KEY/);
+  });
 });

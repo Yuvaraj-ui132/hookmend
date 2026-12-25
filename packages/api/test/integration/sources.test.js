@@ -405,7 +405,7 @@ describe('Per-source outgoing signing secret API', () => {
         slug: 'per-source-a',
         name: 'Per Source A',
         adapter: 'generic-hmac',
-        secretEnvVar: 'INGEST_SECRET_A',
+        secretEnvVar: 'INGEST_A_SECRET',
         downstreamUrl: 'https://api.example.com/a',
         generateOutgoingSecret: true,
       });
@@ -536,5 +536,122 @@ describe('Per-source outgoing signing secret API', () => {
     expect(noKeyRes.status).toBe(500);
     expect(noKeyRes.body.error).toBe('OUTGOING_SECRETS_KEY_INVALID');
     expect(await db.collection('sources').findOne({ slug: 'no-key-src' })).toBeNull();
+  });
+
+  it('rejects reserved platform env var names and names not ending with _SECRET without echoing the name', async () => {
+    for (const badEnv of [
+      'ADMIN_API_TOKEN',
+      'MONGODB_URI',
+      'REDIS_URL',
+      'OUTGOING_SECRETS_KEY',
+      'OUTGOING_SIGNING_SECRET',
+      'GEMINI_API_KEY',
+      'MY_SECRET_NAME',
+      'LOWER_secret',
+    ]) {
+      const res = await request(app)
+        .post('/api/sources')
+        .set(AUTH)
+        .send({
+          slug: 'reserved-env-src',
+          name: 'Reserved Env Source',
+          adapter: 'generic-hmac',
+          secretEnvVar: badEnv,
+          downstreamUrl: 'https://api.example.com/hook',
+        });
+      expect(res.status, `expected 400 for ${badEnv}`).toBe(400);
+      expect(res.body.error).toBe('INVALID_PAYLOAD');
+      expect(JSON.stringify(res.body)).not.toContain(badEnv);
+    }
+
+    // Valid source webhook secret names remain allowed
+    for (const [slug, okEnv] of [
+      ['valid-gh-env', 'GITHUB_WEBHOOK_SECRET'],
+      ['valid-sim-env', 'SIM_WEBHOOK_SECRET'],
+      ['valid-rp-env', 'RAYSPAY_INGEST_SECRET'],
+    ]) {
+      const ok = await request(app)
+        .post('/api/sources')
+        .set(AUTH)
+        .send({
+          slug,
+          name: slug,
+          adapter: 'generic-hmac',
+          secretEnvVar: okEnv,
+          downstreamUrl: 'https://api.example.com/hook',
+        });
+      expect(ok.status, `expected 201 for ${okEnv}`).toBe(201);
+    }
+  });
+
+  it('fails closed on POST /api/sources/:slug/outgoing-secret/rotate when OUTGOING_SECRETS_KEY is missing or invalid', async () => {
+    await request(app)
+      .post('/api/sources')
+      .set(AUTH)
+      .send({
+        slug: 'rot-key-check',
+        name: 'Rot Key Check',
+        adapter: 'generic-hmac',
+        secretEnvVar: 'ROT_KEY_CHECK_SECRET',
+        downstreamUrl: 'https://api.example.com/rk',
+      });
+
+    for (const badKey of ['', 'not-valid-base64!!!']) {
+      const badApp = createApp({
+        db,
+        queue,
+        config: {
+          NODE_ENV: 'test',
+          ADMIN_API_TOKEN: ADMIN_TOKEN,
+          OUTGOING_SECRETS_KEY: badKey,
+          ALLOW_PRIVATE_DOWNSTREAM: false,
+        },
+      });
+      const res = await request(badApp)
+        .post('/api/sources/rot-key-check/outgoing-secret/rotate')
+        .set(AUTH);
+      expect(res.status).toBe(500);
+      expect(res.body.error).toBe('OUTGOING_SECRETS_KEY_INVALID');
+    }
+
+    const stored = await db.collection('sources').findOne({ slug: 'rot-key-check' });
+    expect(stored.outgoingSecretEnc).toBeUndefined();
+  });
+
+  it('PATCH /api/sources/:id ignores injected secret and rotation fields', async () => {
+    const createRes = await request(app)
+      .post('/api/sources')
+      .set(AUTH)
+      .send({
+        slug: 'patch-guard',
+        name: 'Patch Guard',
+        adapter: 'generic-hmac',
+        secretEnvVar: 'PATCH_GUARD_SECRET',
+        downstreamUrl: 'https://api.example.com/pg',
+      });
+    const id = createRes.body._id;
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+
+    const patchRes = await request(app)
+      .patch(`/api/sources/${id}`)
+      .set(AUTH)
+      .send({
+        name: 'Patch Guard Renamed',
+        secretEnvVar: 'ADMIN_API_TOKEN',
+        previousSecretEnvVar: 'MONGODB_URI',
+        previousSecretValidUntil: future,
+        outgoingSecretEnc: { v: 1, iv: 'a', tag: 'b', ct: 'c' },
+      });
+
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.name).toBe('Patch Guard Renamed');
+    expect(patchRes.body.hasOutgoingSecret).toBe(false);
+    expect(patchRes.body.rotation.active).toBe(false);
+
+    const stored = await db.collection('sources').findOne({ slug: 'patch-guard' });
+    expect(stored.secretEnvVar).toBe('PATCH_GUARD_SECRET');
+    expect(stored.previousSecretEnvVar).toBeUndefined();
+    expect(stored.previousSecretValidUntil).toBeUndefined();
+    expect(stored.outgoingSecretEnc).toBeUndefined();
   });
 });

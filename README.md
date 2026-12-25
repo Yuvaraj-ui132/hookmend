@@ -312,9 +312,10 @@ String sig = "sha256=" + HexFormat.of().formatHex(digest);
 - [x] Phased chaos (`docs/CHAOS.md`) and load benchmark (`docs/PERF.md`) suites
 - [x] Optional per-source AES-256-GCM outgoing signing secrets (`v2.0.0`, hardened in `v2.1.1`, [docs/OUTGOING-SECRETS.md](docs/OUTGOING-SECRETS.md))
 - [x] Zero-downtime ingest secret rotation with overlap window (`v2.1.0`, `D59`) and env-var name leak closure (`v2.1.1`)
-- [ ] Publish GitHub Release notes for tag `v2.1.1` (currently `latestRelease` is still `v1.0.0`)
-- [ ] Triage open Dependabot PRs (`#35`–`#43`) and pin remaining floating workspace deps
-- [ ] Add `CODE_OF_CONDUCT.md` and record walkthrough GIF (`docs/media/RECORDING.md`)
+- [x] Publish GitHub Release notes for tag `v2.1.1` ([release `v2.1.1`](https://github.com/Yuvaraj-ui132/hookmend/releases/tag/v2.1.1))
+- [x] Add [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) (Contributor Covenant v2.1)
+- [x] Triage open Dependabot PRs (`#48` minor/patch group green & ready; `#41` `pino@10` green major; `#35`–`#39` `release.yml` action majors green, verify on next tag; `#43` `undici@8` blocked on Node 20 — requires `node >= 22.19`)
+- [ ] Record live walkthrough GIF ([docs/media/RECORDING.md](docs/media/RECORDING.md)) into `<!-- DEMO_GIF_PLACEHOLDER -->`
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

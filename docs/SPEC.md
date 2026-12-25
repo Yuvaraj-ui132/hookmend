@@ -826,7 +826,7 @@ When Gemini returns a candidate schema:
 2. **Payload Size Guard:** Bodies exceeding `MAX_BODY_SIZE` (default 512 KB) are aborted immediately with `413 PAYLOAD_TOO_LARGE`.
 3. **Timing Attack Protection:** Constant-time comparison via `crypto.timingSafeEqual` with explicit length checks to avoid oracle leaks.
 4. **Header Sanitization:** Sensitive authorization and HMAC signature headers are stripped before saving to MongoDB.
-5. **Secret Isolation:** Source secret variable names (e.g. `SIM_WEBHOOK_SECRET`) are stored in DB, but secrets reside exclusively in `process.env`. If missing, returns logged `500 INTERNAL_ERROR` without leaking the variable name.
+5. **Secret Isolation:** Source secret variable names (e.g. `SIM_WEBHOOK_SECRET`) are stored in DB, but secrets reside exclusively in `process.env`. If missing on ingest or simulate, returns logged `500 INTERNAL_ERROR` with a generic message without leaking the variable name (logs record only `sourceSlug`). All public source queries use the shared `SOURCE_PUBLIC_PROJECTION` (`{ secretEnvVar: 0, previousSecretEnvVar: 0, outgoingSecretEnc: 0 }`, computing `hasOutgoingSecret` and `_hasPreviousSecret` booleans inside MongoDB aggregation) with `serializeSource` as the second layer, and the dashboard Sources table never renders env var names.
 6. **Ingest Rate Limiting:** `express-rate-limit` limits requests per IP/source at the gateway boundary.
 
 ---
@@ -1204,4 +1204,4 @@ To prevent races between container shutdown and concurrent webhook ingestion, sc
 
 ---
 
-*End of SPEC.md — v2.1.0*
+*End of SPEC.md — v2.1.1*

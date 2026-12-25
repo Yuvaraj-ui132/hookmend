@@ -167,6 +167,7 @@ describe('Zero-Payload Redaction In UI (D22, D34, D46)', () => {
           validUntil: new Date(Date.now() + 3600_000).toISOString(),
           previousSecretLastUsedAt: null,
         },
+        secretEnvVar: 'TOP_SECRET_CUR_ENV_VAR',
         previousSecretEnvVar: 'TOP_SECRET_PREV_ENV_VAR',
         outgoingSecret: SENSITIVE_PAYLOAD_VALUE,
       },
@@ -178,6 +179,7 @@ describe('Zero-Payload Redaction In UI (D22, D34, D46)', () => {
     });
 
     const renderedHtml = container.innerHTML;
+    expect(renderedHtml).not.toContain('TOP_SECRET_CUR_ENV_VAR');
     expect(renderedHtml).not.toContain('TOP_SECRET_PREV_ENV_VAR');
     expect(renderedHtml).not.toContain(SENSITIVE_PAYLOAD_VALUE);
   });

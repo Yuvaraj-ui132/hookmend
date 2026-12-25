@@ -2,6 +2,14 @@
 
 All notable changes to Hookmend are documented in this file.
 
+## [2.1.1] - 2026-12-25
+
+### Security
+- **Prevent secret environment variable name leaks (no behaviour change otherwise):**
+  - `POST /api/simulate` now returns a generic `500 INTERNAL_ERROR` (`"Simulator secret not configured"`) and logs only `sourceSlug` when the source's secret env var is unset, instead of interpolating `source.secretEnvVar`.
+  - Removed the `Secret Env` table column from the dashboard **Sources** page (`packages/dashboard/src/pages/Sources.jsx`); the create-source form input remains.
+  - Added a shared `SOURCE_PUBLIC_PROJECTION` (`{ secretEnvVar: 0, previousSecretEnvVar: 0, outgoingSecretEnc: 0 }`) used via MongoDB aggregation in every public source query (`GET /api/sources`, `GET /api/sources/:id`, `POST /api/sources`, `PATCH /api/sources/:id`, `POST /api/sources/:id/rotation`, `POST /api/sources/:id/rotation/end`) with `serializeSource` as the second layer, ensuring `hasOutgoingSecret` and `rotation.active` remain accurate (fixes `GET /api/sources` previously returning `rotation.active: false` during an active rotation).
+
 ## [2.1.0] - 2026-12-24
 
 ### Added

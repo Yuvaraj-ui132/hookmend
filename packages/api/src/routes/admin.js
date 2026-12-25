@@ -47,12 +47,20 @@ function isRotationActive(doc, nowMs) {
   return Number.isFinite(ms) && ms > nowMs;
 }
 
+export const SOURCE_PUBLIC_PROJECTION = {
+  secretEnvVar: 0,
+  previousSecretEnvVar: 0,
+  outgoingSecretEnc: 0,
+};
+
 function serializeSource(doc, nowMs = Date.now()) {
   if (!doc) return doc;
   const {
     secretEnvVar: _secretEnvVar,
     outgoingSecretEnc,
     previousSecretEnvVar,
+    _hasPreviousSecret,
+    hasOutgoingSecret,
     previousSecretValidUntil,
     previousSecretLastUsedAt,
     ...rest
@@ -62,17 +70,46 @@ function serializeSource(doc, nowMs = Date.now()) {
   const validUntilValid = validUntilDate && Number.isFinite(validUntilDate.getTime()) ? validUntilDate : null;
   const lastUsedDate = previousSecretLastUsedAt ? new Date(previousSecretLastUsedAt) : null;
   const lastUsedValid = lastUsedDate && Number.isFinite(lastUsedDate.getTime()) ? lastUsedDate : null;
-  const active = Boolean(previousSecretEnvVar && validUntilValid && validUntilValid.getTime() > nowMs);
+  const hasPrev =
+    typeof _hasPreviousSecret === 'boolean' ? _hasPreviousSecret : Boolean(previousSecretEnvVar);
+  const active = Boolean(hasPrev && validUntilValid && validUntilValid.getTime() > nowMs);
 
   return {
     ...rest,
-    hasOutgoingSecret: Boolean(outgoingSecretEnc),
+    hasOutgoingSecret:
+      typeof hasOutgoingSecret === 'boolean' ? hasOutgoingSecret : Boolean(outgoingSecretEnc),
     rotation: {
       active,
       validUntil: validUntilValid ? validUntilValid.toISOString() : null,
       previousSecretLastUsedAt: lastUsedValid ? lastUsedValid.toISOString() : null,
     },
   };
+}
+
+async function findPublicSources(db, filter, nowMs) {
+  const docs = await db
+    .collection('sources')
+    .aggregate([
+      { $match: filter },
+      {
+        $addFields: {
+          hasOutgoingSecret: {
+            $cond: [{ $ifNull: ['$outgoingSecretEnc', false] }, true, false],
+          },
+          _hasPreviousSecret: {
+            $cond: [{ $ifNull: ['$previousSecretEnvVar', false] }, true, false],
+          },
+        },
+      },
+      { $project: SOURCE_PUBLIC_PROJECTION },
+    ])
+    .toArray();
+  return docs.map((doc) => serializeSource(doc, nowMs));
+}
+
+async function findPublicSource(db, filter, nowMs) {
+  const docs = await findPublicSources(db, filter, nowMs);
+  return docs[0] || null;
 }
 
 function getOutgoingSecretsKey(config) {
@@ -669,13 +706,8 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         }
       }
 
-      const sources = await db
-        .collection('sources')
-        .find(filter)
-        .project({ secretEnvVar: 0, previousSecretEnvVar: 0 })
-        .toArray();
-      const nowMs = resolveNowMs(config);
-      res.json(sources.map((doc) => serializeSource(doc, nowMs)));
+      const sources = await findPublicSources(db, filter, resolveNowMs(config));
+      res.json(sources);
     } catch (err) {
       next(err);
     }
@@ -684,14 +716,12 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
   router.get('/sources/:id', async (req, res, next) => {
     try {
       const _id = parseObjectId(req.params.id);
-      const source = await db
-        .collection('sources')
-        .findOne({ _id }, { projection: { secretEnvVar: 0 } });
+      const source = await findPublicSource(db, { _id }, resolveNowMs(config));
 
       if (!source) {
         throw new AppError('NOT_FOUND', 'Source not found', 404);
       }
-      res.json(serializeSource(source, resolveNowMs(config)));
+      res.json(source);
     } catch (err) {
       next(err);
     }
@@ -1052,11 +1082,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         timestamp: now,
       });
 
-      const created = await db.collection('sources').findOne(
-        { _id: result.insertedId },
-        { projection: { secretEnvVar: 0 } }
-      );
-      const responseBody = serializeSource(created, resolveNowMs(config));
+      const responseBody = await findPublicSource(db, { _id: result.insertedId }, resolveNowMs(config));
       if (plaintextOutgoingSecret !== null) {
         responseBody.outgoingSecret = plaintextOutgoingSecret;
       }
@@ -1164,8 +1190,8 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         timestamp: now,
       });
 
-      const updated = await db.collection('sources').findOne({ _id });
-      res.json(serializeSource(updated, nowMs));
+      const updated = await findPublicSource(db, { _id }, nowMs);
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1205,8 +1231,8 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         timestamp: now,
       });
 
-      const updated = await db.collection('sources').findOne({ _id });
-      res.json(serializeSource(updated, nowMs));
+      const updated = await findPublicSource(db, { _id }, nowMs);
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1293,11 +1319,8 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
         timestamp: $set.updatedAt,
       });
 
-      const updated = await db.collection('sources').findOne(
-        { _id },
-        { projection: { secretEnvVar: 0 } }
-      );
-      res.json(serializeSource(updated, resolveNowMs(config)));
+      const updated = await findPublicSource(db, { _id }, resolveNowMs(config));
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -1461,8 +1484,8 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
 
       const secret = process.env[source.secretEnvVar];
       if (!secret) {
-        throw new AppError('INTERNAL_ERROR',
-          `Secret env var "${source.secretEnvVar}" not configured`, 500);
+        logger.error({ sourceSlug, requestId: req.requestId }, 'Simulator secret not configured for source');
+        throw new AppError('INTERNAL_ERROR', 'Simulator secret not configured', 500);
       }
 
       const port = config.PORT || 3000;

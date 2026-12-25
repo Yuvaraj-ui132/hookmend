@@ -322,7 +322,6 @@ export default function Sources() {
               <tr>
                 <th>Slug</th>
                 <th>Adapter</th>
-                <th>Secret Env</th>
                 <th>Downstream URL</th>
                 <th>Rotation</th>
                 <th>Status</th>
@@ -340,7 +339,6 @@ export default function Sources() {
                   <tr key={id}>
                     <td className="font-semibold">{s.slug}</td>
                     <td><span className="badge">{s.adapter}</span></td>
-                    <td><code>{s.secretEnvVar}</code></td>
                     <td>
                       {isEditing ? (
                         <div className="flex gap-2">

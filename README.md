@@ -7,7 +7,7 @@
 [![Node.js >= 20.19][node-shield]][node-url]
 [![MongoDB 7 rs0][mongo-shield]][mongo-url]
 [![Redis 7 / BullMQ][redis-shield]][redis-url]
-[![Tag v2.1.0][release-shield]][release-url]
+[![Tag v2.1.1][release-shield]][release-url]
 [![MIT License][license-shield]][license-url]
 
 </div>
@@ -18,11 +18,13 @@
   <h1 align="center">Hookmend</h1>
 
   <p align="center">
-    Replay-safe, self-healing webhook ingestion and delivery gateway with raw-byte HMAC verification, DNS-pinned SSRF protection, per-source outgoing secrets, and PII-redacted schema drift repair.
+    Replay-safe, self-healing webhook ingestion and delivery gateway with raw-byte HMAC verification, zero-downtime secret rotation, AES-256-GCM per-source outgoing secrets, DNS-pinned SSRF protection, and PII-redacted schema drift repair.
     <br />
     <a href="docs/ARCHITECTURE.md"><strong>Explore the docs »</strong></a>
     <br />
     <br />
+    <a href="#verified-engineering-highlights">Highlights</a>
+    &middot;
     <a href="#system-architecture--data-flow">Architecture</a>
     &middot;
     <a href="https://github.com/Yuvaraj-ui132/hookmend/issues/new">Report Bug</a>
@@ -31,13 +33,28 @@
   </p>
 </div>
 
+<!-- DEMO_GIF_PLACEHOLDER -->
+
 > [!NOTE]
-> Hookmend is an experimental open-source reference webhook gateway. It is **not** PCI-DSS certified or intended for handling real production payment credentials without independent security review.
+> Hookmend is an open-source portfolio/test-mode webhook gateway and is **not** audited or certified for real payment card data.
+
+## Verified Engineering Highlights
+
+| Capability | Verified Guarantee (`v2.1.1` · `master` CI run [`51722751665`](https://github.com/Yuvaraj-ui132/hookmend/actions/runs/51722751665)) |
+| --- | --- |
+| **Authenticated Delivery-ID HMAC** (`v2.0.0`) | Signs `${timestamp}.${deliveryId}.${rawBody}` over exact wire bytes with `/^[A-Za-z0-9_-]{8,128}$/` ID validation; blocks replay with a mutated delivery ID (`D58`). |
+| **Zero-Downtime Secret Rotation** (`v2.1.0`) | 1–168 h overlap window (`ROTATION_MAX_HOURS`), constant-time single-exit evaluation across all candidates, throttled `previousSecretLastUsedAt`, and emergency revoke (`D59`). |
+| **AES-256-GCM Outgoing Secrets** (`v2.1.1`) | Fail-closed startup, fresh 12-byte IV per encrypt, canonical base64 32-byte key check, and non-retryable `OUTGOING_SECRET_DECRYPT_FAILED` dead-lettering on attempt 1 ([`docs/OUTGOING-SECRETS.md`](docs/OUTGOING-SECRETS.md)). |
+| **Zero Env-Var Name Leaks** (`v2.1.1`) | Shared MongoDB `SOURCE_PUBLIC_PROJECTION` + `serializeSource` + Pino redaction (`outgoingSecret`, `outgoingSecretEnc`) + generic `500` errors on ingest and simulate; Sources UI omits env var names. |
+| **Drift Repair & Chaos Recovery** | Value-free drift quarantine & PII-redacted proposals; CI verified **39/39 test files (521/521 tests, 0 skipped)**, Phase 1–4 exit tests, **Chaos C1** (worker kill), **C2** (Redis restart), **C4** (100× burst → 1 doc, 99 dedup), **CodeQL**, and **0** high/critical prod audit vulnerabilities. |
+
+**Ecosystem:** Part of the Rayspay multi-repo suite — [`Yuvaraj-ui132/Rays`](https://github.com/Yuvaraj-ui132/Rays) continuously runs cross-repo webhook integration tests against Hookmend `v2.1.1` pinned by peeled commit SHA (`a2dc64e`) in CI.
 
 <!-- TABLE OF CONTENTS -->
 <details>
   <summary>Table of Contents</summary>
   <ol>
+    <li><a href="#verified-engineering-highlights">Verified Engineering Highlights</a></li>
     <li>
       <a href="#about-the-project">About The Project</a>
       <ul>
@@ -73,7 +90,7 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-Rather than failing mutated provider payloads with HTTP `4xx` responses (which causes upstream integrations to silently break or pause), **Hookmend** quarantines drifted events, isolates PII from repair analysis, and replays candidate JSON Schemas before atomic promotion. Built on Node.js `>= 20.19`, Express 5, MongoDB 7 (`rs0`), Redis 7 / BullMQ, and a React 18 + Vite `6.4.6` operator console.
+Rather than failing mutated provider payloads with HTTP `4xx` responses (which causes upstream integrations to silently break or pause), **Hookmend** quarantines drifted events, isolates PII from repair analysis, and replays candidate JSON Schemas before atomic promotion. Built on Node.js `>= 20.19`, Express 5, MongoDB 7 (`rs0`), Redis 7 / BullMQ, and a React 18 + Vite `8.4.4` operator console.
 
 ### System Architecture & Data Flow
 
@@ -105,7 +122,7 @@ flowchart TB
     end
 
     subgraph Console["Operator Console (@hookmend/dashboard)"]
-        SPA["React 18 + Vite 6.4.6 + React Router 7"]
+        SPA["React 18 + Vite 8.4.4 + React Router 7"]
     end
 
     GH -->|"x-hub-signature-256"| ING
@@ -127,7 +144,7 @@ flowchart TB
     ADM <-->|"Review & Approve Transaction"| SPA
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for collection indexes, state transitions, and sequence diagrams, and [docs/SPEC.md](docs/SPEC.md) for the full technical specification (`D1`–`D57`).
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for collection indexes, state transitions, and sequence diagrams, and [docs/SPEC.md](docs/SPEC.md) for the full technical specification (`D1`–`D59`).
 
 ### Core Reliability & Security Guarantees
 
@@ -219,13 +236,13 @@ Single-process entrypoint ([`start-cloud.js`](start-cloud.js)) launches `@hookme
 
 ### Verified Test Suite, Build & Audit Gate
 
-Latest CI run on `master` (`6d20ea5`, run `51529751576`): **`496` tests passed across `37` files**, plus `Integration Exit Tests + Chaos`, `CodeQL`, secret-pattern audit, and `npm audit --omit=dev`.
+Latest CI run on `master` (`a2dc64e`, run `51722751665`): **`521/521` tests passed across `39` files (0 skipped)**, Phase 1–4 exit tests, **Chaos C1/C2/C4**, **CodeQL** (`51722751638`), secret-pattern audit, and `npm audit --omit=dev` (**0** high/critical vulnerabilities).
 
 ```sh
-# Run all 496 unit, integration, and dashboard tests across 37 files
+# Run all 521 unit, integration, and dashboard tests across 39 files
 npm test
 
-# Build the production React dashboard bundle (Vite 6.4.6)
+# Build the production React dashboard bundle (Vite 8.4.4)
 npm run build:dashboard
 
 # Verify zero high/critical production dependency vulnerabilities
@@ -282,7 +299,7 @@ String sig = "sha256=" + HexFormat.of().formatHex(digest);
 | `GET /api/proposals`, `GET /:id`, `PATCH /:id`, `POST /:id/approve`, `POST /:id/reject`, `POST /reanalyze` | Bearer Admin | Inspect value-free diffs, edit candidate schemas, replay quarantined events, approve/reject repairs. |
 | `GET /api/schemas`, `POST /api/schemas`, `GET /api/sse`, `GET /api/stats`, `GET /api/audit`, `POST /api/simulate` | Bearer Admin | Schema contract inspection, live ChangeStream SSE stream, aggregated stats, audit trail, simulator dispatch. |
 
-**Operator Console (`/demo`):** Built with React 18, Vite `6.4.6`, and React Router 7 across 9 views (`Overview`, `Live Feed`, `Status`, `Quarantine`, `Proposals`, `Sources`, `Schemas`, `Simulator`, and `Guided Demo`). Raw webhook `payload` values, `headers`, and signing secrets are excluded from `/api/events`, `/api/events/:id`, `/api/quarantine`, logs, SSE streams, and dashboard views (`zeroPayloadRedaction.test.jsx`).
+**Operator Console (`/demo`):** Built with React 18, Vite `8.4.4`, and React Router 7 across 9 views (`Overview`, `Live Feed`, `Status`, `Quarantine`, `Proposals`, `Sources`, `Schemas`, `Simulator`, and `Guided Demo`). Raw webhook `payload` values, `headers`, and signing secrets are excluded from `/api/events`, `/api/events/:id`, `/api/quarantine`, logs, SSE streams, and dashboard views (`zeroPayloadRedaction.test.jsx`).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -293,8 +310,9 @@ String sig = "sha256=" + HexFormat.of().formatHex(digest);
 - [x] DNS-pinned SSRF guard (`undici.Agent`) and `redirect: 'manual'` enforcement
 - [x] Linear-time `re2js` schema regex validation & PII-redacted drift repair proposals
 - [x] Phased chaos (`docs/CHAOS.md`) and load benchmark (`docs/PERF.md`) suites
-- [x] Optional per-source AES-256-GCM outgoing signing secrets (`v2.0.0`, [docs/OUTGOING-SECRETS.md](docs/OUTGOING-SECRETS.md))
-- [ ] Publish GitHub Release notes for tag `v2.0.0` (currently `latestRelease` is still `v1.0.0`)
+- [x] Optional per-source AES-256-GCM outgoing signing secrets (`v2.0.0`, hardened in `v2.1.1`, [docs/OUTGOING-SECRETS.md](docs/OUTGOING-SECRETS.md))
+- [x] Zero-downtime ingest secret rotation with overlap window (`v2.1.0`, `D59`) and env-var name leak closure (`v2.1.1`)
+- [ ] Publish GitHub Release notes for tag `v2.1.1` (currently `latestRelease` is still `v1.0.0`)
 - [ ] Triage open Dependabot PRs (`#35`–`#43`) and pin remaining floating workspace deps
 - [ ] Add `CODE_OF_CONDUCT.md` and record walkthrough GIF (`docs/media/RECORDING.md`)
 
@@ -330,8 +348,8 @@ Project Link: [https://github.com/Yuvaraj-ui132/hookmend](https://github.com/Yuv
 [mongo-url]: infra/docker-compose.yml
 [redis-shield]: https://img.shields.io/badge/Redis-7%20%2F%20BullMQ-DC382D?style=flat-square&logo=redis&logoColor=white
 [redis-url]: infra/docker-compose.yml
-[release-shield]: https://img.shields.io/badge/tag-v2.0.0-7c3aed?style=flat-square
-[release-url]: https://github.com/Yuvaraj-ui132/hookmend/releases/tag/v2.0.0
+[release-shield]: https://img.shields.io/badge/tag-v2.1.1-7c3aed?style=flat-square
+[release-url]: https://github.com/Yuvaraj-ui132/hookmend/releases/tag/v2.1.1
 [license-shield]: https://img.shields.io/badge/License-MIT-yellow?style=flat-square
 [license-url]: LICENSE
 [github-profile]: https://github.com/Yuvaraj-ui132
@@ -339,7 +357,7 @@ Project Link: [https://github.com/Yuvaraj-ui132/hookmend](https://github.com/Yuv
 [express-url]: https://expressjs.com/
 [react-shield]: https://img.shields.io/badge/React-18-20232A?style=flat-square&logo=react&logoColor=61DAFB
 [react-url]: https://react.dev/
-[vite-shield]: https://img.shields.io/badge/Vite-6.4.6-646CFF?style=flat-square&logo=vite&logoColor=white
+[vite-shield]: https://img.shields.io/badge/Vite-8.4.4-646CFF?style=flat-square&logo=vite&logoColor=white
 [vite-url]: https://vite.dev/
 [docker-shield]: https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white
 [docker-url]: https://www.docker.com/

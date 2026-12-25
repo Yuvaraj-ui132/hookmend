@@ -14,7 +14,7 @@
     "@hookmend/common": "*",
     "bullmq": "^6.9.0",
     "ioredis": "^6.2.0",
-    "mongodb": "^7.10.0",
+    "mongodb": "^8.0.0",
     "pino": "^10.4.0",
     "undici": "^7.30.2"
   },

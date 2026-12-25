@@ -1,6 +1,6 @@
 # Hookmend System Architecture
 
-This document describes Hookmend's internal request flow, MongoDB persistence & indexing design, BullMQ worker execution, failure recovery loop, and redacted schema-drift repair pipeline. For API contracts and decision history (`D1`–`D57`), see [SPEC.md](SPEC.md).
+This document describes Hookmend's internal request flow, MongoDB persistence & indexing design, BullMQ worker execution, failure recovery loop, and redacted schema-drift repair pipeline. For API contracts and decision history (`D1`–`D60`), see [SPEC.md](SPEC.md).
 
 ---
 
@@ -46,7 +46,7 @@ flowchart TB
     end
 
     subgraph UI["Operator Console (@hookmend/dashboard)"]
-        SPA["React 18 + Vite 5 + React Router 7"]
+        SPA["React 18 + Vite 8.4.5 + React Router 7"]
     end
 
     GH -->|"x-hub-signature-256"| ING

@@ -11,8 +11,8 @@ const ADMIN_TOKEN = 'test-no-env-leak-admin-token-24ch';
 const AUTH = { Authorization: `Bearer ${ADMIN_TOKEN}` };
 const SECRETS_KEY = randomBytes(32).toString('base64');
 
-const CUR_ENV = 'SYNTH_CUR_ENV_NAME_ZZ99';
-const PREV_ENV = 'SYNTH_PREV_ENV_NAME_ZZ99';
+const CUR_ENV = 'SYNTH_CUR_ZZ99_SECRET';
+const PREV_ENV = 'SYNTH_PREV_ZZ99_SECRET';
 const CUR_VAL = 'synth-cur-val-at-least-32-bytes-zz99';
 const PREV_VAL = 'synth-prev-val-at-least-32-bytes-zz99';
 const SLUG = 'no-leak-src';

@@ -126,4 +126,22 @@ describe('outgoingSecret AES-256-GCM helper', () => {
     );
     await expect(assertOutgoingSecretsKeyReady(populatedDb, KEY_A)).resolves.toBeUndefined();
   });
+
+  it('rejects malformed outgoingSecretEnc envelope shapes', () => {
+    const valid = encryptOutgoingSecret('envelope-test-secret', KEY_A);
+    const badEnvelopes = [
+      null,
+      'not-an-object',
+      [],
+      { ...valid, iv: 123 },
+      { ...valid, tag: null },
+      { ...valid, ct: undefined },
+      { ...valid, iv: randomBytes(11).toString('base64') },
+      { ...valid, tag: randomBytes(15).toString('base64') },
+      { ...valid, ct: '' },
+    ];
+    for (const env of badEnvelopes) {
+      expect(() => decryptOutgoingSecret(env, KEY_A)).toThrow(/envelope/i);
+    }
+  });
 });

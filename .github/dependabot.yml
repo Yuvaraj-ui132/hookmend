@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # undici 8+ requires Node >= 22.19; remove when engines.node is bumped to 22+
+      - dependency-name: "undici"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types:

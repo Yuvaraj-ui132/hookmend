@@ -67,6 +67,9 @@ export async function startWorkerApp(overrides = {}) {
     RECONCILE_MIN_AGE_MS: process.env.RECONCILE_MIN_AGE_MS
       ? parseInt(process.env.RECONCILE_MIN_AGE_MS, 10)
       : DEFAULT_CONFIG.RECONCILE_MIN_AGE_MS,
+    RECONCILE_BATCH: process.env.RECONCILE_BATCH
+      ? parseInt(process.env.RECONCILE_BATCH, 10)
+      : DEFAULT_CONFIG.RECONCILE_BATCH,
     STALE_JOB_THRESHOLD_MS: process.env.STALE_JOB_THRESHOLD_MS
       ? parseInt(process.env.STALE_JOB_THRESHOLD_MS, 10)
       : DEFAULT_CONFIG.STALE_JOB_THRESHOLD_MS,

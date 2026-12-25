@@ -185,4 +185,35 @@ describe('POST /api/simulate', () => {
     const saved = await db.collection('events').findOne({ sourceSlug: 'sim-payments' });
     expect(saved?.payload?.currency).toBe('INR');
   }, 15000);
+
+  it('rejects non-generic-hmac sources (e.g. github) with 400 INVALID_PAYLOAD', async () => {
+    await db.collection('sources').insertOne({
+      slug: 'sim-gh',
+      name: 'Sim GitHub',
+      adapter: 'github',
+      secretEnvVar: 'SIM_PAYMENTS_SECRET',
+      downstreamUrl: 'http://127.0.0.1:19999/receive',
+      active: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const ghConfig = {
+      NODE_ENV: 'test',
+      ADMIN_API_TOKEN: ADMIN_TOKEN,
+      MONGODB_URI: replSet.getUri(),
+      REDIS_URL: 'redis://localhost:6379',
+      QUEUE_PREFIX: 'hookmend-test-sim-gh',
+      ENABLE_SIMULATOR_API: true,
+      SIMULATOR_SOURCES: 'sim-payments,sim-gh',
+      PORT: port,
+    };
+    const ghApp = createApp({ db, queue, config: ghConfig });
+    const { default: request } = await import('supertest');
+    const res = await request(ghApp)
+      .post('/api/simulate')
+      .set(AUTH)
+      .send({ sourceSlug: 'sim-gh', count: 1, drift: 'none' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('INVALID_PAYLOAD');
+  });
 });

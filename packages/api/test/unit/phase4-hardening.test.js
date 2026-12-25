@@ -861,4 +861,50 @@ describe('HTTP Server Slowloris Timeouts', () => {
       else process.env.ADMIN_API_TOKEN = prevToken;
     }
   });
+
+  it('fails closed in startApiApp when DB has outgoingSecretEnc and OUTGOING_SECRETS_KEY is missing or invalid', async () => {
+    const prevUri = process.env.MONGODB_URI;
+    const prevToken = process.env.ADMIN_API_TOKEN;
+    const prevKey = process.env.OUTGOING_SECRETS_KEY;
+    process.env.MONGODB_URI = 'mongodb://localhost:27017/hookmend_key_fail';
+    process.env.ADMIN_API_TOKEN = 'test-key-fail-admin-token-24chars';
+    delete process.env.OUTGOING_SECRETS_KEY;
+
+    const dbWithSecret = {
+      collection: () => ({ findOne: async () => ({ _id: 'src_enc_1' }) }),
+      command: vi.fn().mockResolvedValue({ ok: 1 }),
+    };
+    const fakeQueue = {
+      enqueue: vi.fn(),
+      ping: vi.fn().mockResolvedValue(true),
+      close: vi.fn().mockResolvedValue(undefined),
+      getQueue: vi.fn().mockReturnValue({ getJobCounts: vi.fn().mockResolvedValue({}) }),
+    };
+
+    try {
+      const { startApiApp } = await import('../../src/main.js');
+      await expect(
+        startApiApp({
+          db: dbWithSecret,
+          queue: fakeQueue,
+          config: { PORT: 0, NODE_ENV: 'test', LOG_LEVEL: 'silent', OUTGOING_SECRETS_KEY: '' },
+        })
+      ).rejects.toThrow(/OUTGOING_SECRETS_KEY/);
+
+      await expect(
+        startApiApp({
+          db: dbWithSecret,
+          queue: fakeQueue,
+          config: { PORT: 0, NODE_ENV: 'test', LOG_LEVEL: 'silent', OUTGOING_SECRETS_KEY: 'bad-key' },
+        })
+      ).rejects.toThrow(/OUTGOING_SECRETS_KEY/);
+    } finally {
+      if (prevUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevUri;
+      if (prevToken === undefined) delete process.env.ADMIN_API_TOKEN;
+      else process.env.ADMIN_API_TOKEN = prevToken;
+      if (prevKey === undefined) delete process.env.OUTGOING_SECRETS_KEY;
+      else process.env.OUTGOING_SECRETS_KEY = prevKey;
+    }
+  });
 });

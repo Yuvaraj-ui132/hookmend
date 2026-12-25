@@ -9,6 +9,7 @@ import { Router } from 'express';
 import { ObjectId } from 'mongodb';
 import { AppError } from '../middleware/errorHandler.js';
 import { createAdminAuthMiddleware } from '../middleware/adminAuth.js';
+import { assertValidSecretEnvVar } from './secretEnvVar.js';
 import {
   writeAuditLog, replayEvents, QUEUE_NAMES,
   validateDownstreamUrl, buildPaymentEvent, signGenericHmac, createAjv,
@@ -19,8 +20,6 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 // Slug validation: /^[a-z0-9][a-z0-9-]{1,40}$/
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,40}$/;
-// SecretEnvVar: /^[A-Z][A-Z0-9_]{2,63}$/
-const SECRET_ENV_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const VALID_ADAPTERS = new Set(['github', 'generic-hmac']);
 const MIN_ROTATION_SECRET_BYTES = 32;
 const MAX_ROTATION_HOURS_CAP = 168;
@@ -1025,10 +1024,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
           `adapter must be one of: ${[...VALID_ADAPTERS].join(', ')}`, 400);
       }
       // Validate secretEnvVar
-      if (typeof secretEnvVar !== 'string' || !SECRET_ENV_RE.test(secretEnvVar)) {
-        throw new AppError('INVALID_PAYLOAD',
-          'secretEnvVar must match /^[A-Z][A-Z0-9_]{2,63}$/', 400);
-      }
+      assertValidSecretEnvVar(secretEnvVar, 'secretEnvVar');
       // Validate name
       if (!name || typeof name !== 'string' || name.length > 100) {
         throw new AppError('INVALID_PAYLOAD', 'name is required and must be <= 100 chars', 400);
@@ -1099,13 +1095,7 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       const _id = parseObjectId(req.params.id);
       const { previousSecretEnvVar, validForHours } = req.body || {};
 
-      if (typeof previousSecretEnvVar !== 'string' || !SECRET_ENV_RE.test(previousSecretEnvVar)) {
-        throw new AppError(
-          'INVALID_PAYLOAD',
-          'previousSecretEnvVar must match /^[A-Z][A-Z0-9_]{2,63}$/',
-          400
-        );
-      }
+      assertValidSecretEnvVar(previousSecretEnvVar, 'previousSecretEnvVar');
 
       const maxHours = getRotationMaxHours(config);
       if (
@@ -1480,6 +1470,9 @@ export function createAdminRouter({ db, queue, config = {}, sseClientCount = () 
       const source = await db.collection('sources').findOne({ slug: sourceSlug, active: true });
       if (!source) {
         throw new AppError('NOT_FOUND', `Active source "${sourceSlug}" not found`, 404);
+      }
+      if (source.adapter !== 'generic-hmac') {
+        throw new AppError('INVALID_PAYLOAD', 'Simulator supports generic-hmac sources only', 400);
       }
 
       const secret = process.env[source.secretEnvVar];

@@ -2,6 +2,25 @@
 
 All notable changes to Hookmend are documented in this file.
 
+## [2.1.2] - 2026-12-25
+
+### Security
+- **Reserved environment-variable name validation (`D60`):**
+  - Added shared validator [`packages/api/src/routes/secretEnvVar.js`](packages/api/src/routes/secretEnvVar.js) rejecting `secretEnvVar` and `previousSecretEnvVar` names that match platform variables derived programmatically from `packages/api/src/config.js`, `packages/worker/src/main.js`, and `.env.example` (excluding seeded source webhook examples `GITHUB_WEBHOOK_SECRET` and `SIM_WEBHOOK_SECRET`), plus `OUTGOING_SIGNING_SECRET` and `OUTGOING_SECRETS_KEY`.
+  - Enforced a case-sensitive `_SECRET` suffix in addition to `/^[A-Z][A-Z0-9_]{2,63}$/` on `POST /api/sources` and `POST /api/sources/:id/rotation`, returning `400 INVALID_PAYLOAD` with a generic message that never echoes the submitted name.
+  - Existing sources stored in MongoDB with legacy env var names continue to work at ingest time.
+- **Simulator adapter guard:** `POST /api/simulate` now rejects non-`generic-hmac` sources (e.g. `github`) with `400 INVALID_PAYLOAD`.
+
+### Fixed
+- Wired `RECONCILE_BATCH` from `process.env.RECONCILE_BATCH` in `packages/worker/src/main.js` (previously defaulted in `reconcile.js` without reading the env var).
+- Added `packages/api/test/docsConsistency.test.js` and missing security tests covering env-var validation, legacy ingest compatibility, concurrent rotation races, `POST /api/sources/:slug/outgoing-secret/rotate` fail-closed key handling, `PATCH /api/sources/:id` field stripping, malformed `outgoingSecretEnc` envelopes, API/worker fail-closed startup with stored `outgoingSecretEnc`, and `OPTIONS` preflight rate-limit skip.
+
+### Documentation
+- Aligned `docs/CONFIG.md` (added `MONGO_MAX_POOL_SIZE`, `ADMIN_RATE_LIMIT_MAX`, `ADMIN_RATE_LIMIT_WINDOW_MS`, `HEALTH_CACHE_MS`, `OUTGOING_SECRETS_KEY`, `ROTATION_MAX_HOURS`), `.env.example` (added commented optional `ADMIN_RATE_LIMIT_WINDOW_MS`, `HEALTH_CACHE_MS`), `docs/SPEC.md` (`v2.1.2`, `D60`, historical note on `D46`–`D47`, replaced `"Production-grade"` with `"reference implementation"` wording), `docs/ARCHITECTURE.md`, `docs/README.md`, `CONTRIBUTING.md`, and `README.md` with verified lockfile versions (`vite 8.4.5`, `react 18.3.1`, `react-router-dom 7.18.8`) and current test counts.
+
+### Dependencies (dev-only)
+- Updated `jsdom` and `parse5` to patched versions and added a Dependabot ignore rule for `undici` major versions until minimum Node version moves to 22+.
+
 ## [2.1.1] - 2026-12-25
 
 ### Security

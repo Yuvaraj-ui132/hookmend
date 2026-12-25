@@ -4,14 +4,14 @@ Thank you for contributing to Hookmend. This guide covers the monorepo layout, l
 
 ## Workspace Architecture
 
-Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v2.1.0`:
+Hookmend is an ES module (`"type": "module"`) npm workspaces monorepo aligned at `v2.1.2`:
 
 | Package | Path | Role |
 | --- | --- | --- |
 | `@hookmend/common` | [`packages/common`](packages/common) | Shared constants, MongoDB client/indexes (`MONGO_MAX_POOL_SIZE`), BullMQ queue producer, Pino redacted logger, SSRF IP/URL validator, structural diff/fingerprint/baseline/replay engine, and ChangeStream SSE watcher. |
 | `@hookmend/api` | [`packages/api`](packages/api) | Express 5 gateway: raw-body HMAC ingestion (`POST /ingest/:sourceSlug`), prototype/depth payload guard, admin REST API (`/api/*`) with NoSQL/ReDoS sanitization, rate limiting, global security headers, `/health` cache, and `/api/sse`. |
 | `@hookmend/worker` | [`packages/worker`](packages/worker) | BullMQ `process-event` & `analyze-drift` workers, Ajv Draft-07 validation, DNS-pinned `undici` delivery (`x-hookmend-signature`), backoff retries, dead-letter handling, reconciliation loop (`reconcileOnce`), and optional Gemini proposal client. |
-| `@hookmend/dashboard` | [`packages/dashboard`](packages/dashboard) | React 18 + Vite 5 + React Router 7 operator console (Overview, Live Feed, Quarantine, Proposals, Schemas, Sources, Status, Simulator, Guided Demo). |
+| `@hookmend/dashboard` | [`packages/dashboard`](packages/dashboard) | React 18 (`18.3.1`) + Vite `8.4.5` + React Router `7.18.8` operator console (Overview, Live Feed, Quarantine, Proposals, Schemas, Sources, Status, Simulator, Guided Demo). |
 | `@hookmend/simulator` | [`packages/simulator`](packages/simulator) | Synthetic payment-shaped HMAC sender CLI and mock downstream consumer receiver (`port 4001`) for local testing, demos, and fault injection. |
 
 ---
@@ -39,7 +39,7 @@ cp .env.example .env
 Run these checks before opening any pull request:
 
 ```bash
-# Run all 34 Vitest files (401 unit + mongodb-memory-server integration/UI tests)
+# Run all 40 Vitest files (536 tests; 2 Redis-gated files / 4 tests skip when Redis is absent locally)
 npm test
 
 # Verify the React dashboard production bundle compiles cleanly

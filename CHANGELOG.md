@@ -9,6 +9,11 @@ All notable changes to Hookmend are documented in this file.
   - `POST /api/simulate` now returns a generic `500 INTERNAL_ERROR` (`"Simulator secret not configured"`) and logs only `sourceSlug` when the source's secret env var is unset, instead of interpolating `source.secretEnvVar`.
   - Removed the `Secret Env` table column from the dashboard **Sources** page (`packages/dashboard/src/pages/Sources.jsx`); the create-source form input remains.
   - Added a shared `SOURCE_PUBLIC_PROJECTION` (`{ secretEnvVar: 0, previousSecretEnvVar: 0, outgoingSecretEnc: 0 }`) used via MongoDB aggregation in every public source query (`GET /api/sources`, `GET /api/sources/:id`, `POST /api/sources`, `PATCH /api/sources/:id`, `POST /api/sources/:id/rotation`, `POST /api/sources/:id/rotation/end`) with `serializeSource` as the second layer, ensuring `hasOutgoingSecret` and `rotation.active` remain accurate (fixes `GET /api/sources` previously returning `rotation.active: false` during an active rotation).
+- **Outgoing-secret AES-256-GCM hardening:**
+  - Decrypt failures on `source.outgoingSecretEnc` now throw a non-retryable `OUTGOING_SECRET_DECRYPT_FAILED` error (generic message, zero outbound HTTP calls, moves straight to `dead` on attempt 1 without retrying or echoing key/plaintext/ciphertext).
+  - `parseOutgoingSecretsKey` now enforces canonical base64 (`Buffer.from(trimmed, 'base64').toString('base64') === trimmed`) in addition to strict character and 32-byte length checks.
+  - Added `outgoingSecret`, `*.outgoingSecret`, `outgoingSecretEnc`, and `*.outgoingSecretEnc` to Pino's log redaction paths (`packages/common/src/logger.js`).
+  - Extended `noEnvVarLeak.test.js` to assert future `validUntil` on `GET /api/sources` and `GET /api/sources/:id` during active rotation, and `active: false, validUntil: null` on both after `POST /api/sources/:id/rotation/end`.
 
 ## [2.1.0] - 2026-12-24
 

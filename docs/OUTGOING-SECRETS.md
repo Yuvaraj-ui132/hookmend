@@ -41,7 +41,7 @@ Headers and signed string are unchanged:
 - `x-hookmend-signature`: `sha256=<64-char-lowercase-hex>`
 - Signed input: `${timestamp}.${eventId}.${rawJsonBody}`
 
-When `source.outgoingSecretEnc` is present, the worker decrypts it with `OUTGOING_SECRETS_KEY` and signs with that secret. When absent, the worker uses `OUTGOING_SIGNING_SECRET`.
+When `source.outgoingSecretEnc` is present, the worker decrypts it with `OUTGOING_SECRETS_KEY` and signs with that secret. When absent, the worker uses `OUTGOING_SIGNING_SECRET`. If decryption fails (missing/invalid/wrong key or tampered/malformed envelope), delivery throws non-retryable `OUTGOING_SECRET_DECRYPT_FAILED`, makes zero outbound HTTP calls, and moves the event directly to `dead` on attempt 1 without falling back to the global secret or logging key/plaintext/ciphertext.
 
 ## Rotation and limits
 

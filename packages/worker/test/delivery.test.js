@@ -502,6 +502,42 @@ describe('deliverEvent', () => {
 
       expect(fakeFetch).not.toHaveBeenCalled();
     });
+
+    it('tags decrypt failures with non-retryable OUTGOING_SECRET_DECRYPT_FAILED code and no secret echo', async () => {
+      const key = crypto.randomBytes(32).toString('base64');
+      const wrongKey = crypto.randomBytes(32).toString('base64');
+      const plaintext = generateOutgoingSecret();
+      const enc = encryptOutgoingSecret(plaintext, key);
+      const sourceA = {
+        downstreamUrl: 'http://downstream-a.test/webhook',
+        outgoingSecretEnc: enc,
+      };
+      const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+
+      let caught;
+      try {
+        await deliverEvent({
+          event,
+          source: sourceA,
+          fetch: fakeFetch,
+          config: { OUTGOING_SIGNING_SECRET: 'global-secret', OUTGOING_SECRETS_KEY: wrongKey },
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeDefined();
+      expect(caught.code).toBe('OUTGOING_SECRET_DECRYPT_FAILED');
+      expect(caught.retryable).toBe(false);
+      expect(caught.message).not.toContain(wrongKey);
+      expect(caught.message).not.toContain(plaintext);
+      expect(caught.message).not.toContain(enc.ct);
+      expect(classifyDeliveryResponse(0, { networkError: true, error: caught })).toEqual({
+        delivered: false,
+        retryable: false,
+      });
+      expect(fakeFetch).not.toHaveBeenCalled();
+    });
   });
 
   describe('Commit 1 security exploit & atomic claim guards', () => {

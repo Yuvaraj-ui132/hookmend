@@ -25,7 +25,29 @@ describe('outgoingSecret AES-256-GCM helper', () => {
 
     const shortKey = randomBytes(16).toString('base64');
     const longKey = randomBytes(48).toString('base64');
-    for (const bad of [undefined, null, '', 'not-base64!!!', shortKey, longKey]) {
+    const withBang = `${KEY_A.slice(0, 10)}!${KEY_A.slice(10)}`;
+    const withSpace = `${KEY_A.slice(0, 10)} ${KEY_A.slice(10)}`;
+    // Flip unused trailing padding bit (last char before '='): still matches base64 regex & decodes to 32 bytes
+    const chars = KEY_A.split('');
+    const idx = chars.length - 2; // 43rd char before '='
+    const b64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const curPos = b64Alphabet.indexOf(chars[idx]);
+    chars[idx] = b64Alphabet[curPos ^ 1];
+    const nonCanonicalPadding = chars.join('');
+    expect(Buffer.from(nonCanonicalPadding, 'base64')).toHaveLength(32);
+    expect(nonCanonicalPadding).not.toBe(KEY_A);
+
+    for (const bad of [
+      undefined,
+      null,
+      '',
+      'not-base64!!!',
+      shortKey,
+      longKey,
+      withBang,
+      withSpace,
+      nonCanonicalPadding,
+    ]) {
       let caught;
       try {
         parseOutgoingSecretsKey(bad);

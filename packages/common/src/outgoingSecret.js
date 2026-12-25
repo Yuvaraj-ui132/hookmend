@@ -45,6 +45,9 @@ export function parseOutgoingSecretsKey(rawKey) {
   if (buf.length !== KEY_BYTES) {
     throw new Error('OUTGOING_SECRETS_KEY must decode to exactly 32 bytes');
   }
+  if (buf.toString('base64') !== trimmed) {
+    throw new Error('OUTGOING_SECRETS_KEY must be a canonical 32-byte base64 string');
+  }
   return buf;
 }
 

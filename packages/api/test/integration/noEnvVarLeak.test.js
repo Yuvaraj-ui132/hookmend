@@ -127,6 +127,7 @@ describe('Secret env var name and value non-leakage across endpoints and logs', 
     expect(listRes.status).toBe(200);
     const listed = listRes.body.find((s) => s.slug === SLUG);
     expect(listed.rotation.active).toBe(true);
+    expect(new Date(listed.rotation.validUntil).getTime()).toBeGreaterThan(Date.now());
     expect(listed.hasOutgoingSecret).toBe(true);
     expect(listed).not.toHaveProperty('outgoingSecretEnc');
     assertNoLeak('GET /api/sources', listRes);
@@ -135,6 +136,7 @@ describe('Secret env var name and value non-leakage across endpoints and logs', 
     const getRes = await request.get(`/api/sources/${sourceId}`).set(AUTH);
     expect(getRes.status).toBe(200);
     expect(getRes.body.rotation.active).toBe(true);
+    expect(new Date(getRes.body.rotation.validUntil).getTime()).toBeGreaterThan(Date.now());
     expect(getRes.body.hasOutgoingSecret).toBe(true);
     expect(getRes.body).not.toHaveProperty('outgoingSecretEnc');
     assertNoLeak('GET /api/sources/:id', getRes);
@@ -156,8 +158,23 @@ describe('Secret env var name and value non-leakage across endpoints and logs', 
       .set(AUTH);
     expect(rotEndRes.status).toBe(200);
     expect(rotEndRes.body.rotation.active).toBe(false);
+    expect(rotEndRes.body.rotation.validUntil).toBeNull();
     expect(rotEndRes.body.hasOutgoingSecret).toBe(true);
     assertNoLeak('POST /api/sources/:id/rotation/end', rotEndRes);
+
+    // Confirm both GET /api/sources and GET /api/sources/:id reflect ended rotation
+    const listAfterEnd = await request.get('/api/sources').set(AUTH);
+    expect(listAfterEnd.status).toBe(200);
+    const listedAfterEnd = listAfterEnd.body.find((s) => s.slug === SLUG);
+    expect(listedAfterEnd.rotation.active).toBe(false);
+    expect(listedAfterEnd.rotation.validUntil).toBeNull();
+    assertNoLeak('GET /api/sources (after end)', listAfterEnd);
+
+    const getAfterEnd = await request.get(`/api/sources/${sourceId}`).set(AUTH);
+    expect(getAfterEnd.status).toBe(200);
+    expect(getAfterEnd.body.rotation.active).toBe(false);
+    expect(getAfterEnd.body.rotation.validUntil).toBeNull();
+    assertNoLeak('GET /api/sources/:id (after end)', getAfterEnd);
 
     // Logs must never contain env var names or secret values
     const allLogs = logChunks.join('\n');

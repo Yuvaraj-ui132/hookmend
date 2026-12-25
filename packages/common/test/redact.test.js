@@ -223,4 +223,36 @@ describe('createLogger header redaction', () => {
     expect(parsed.headers['x-hookmend-signature']).toBe('[REDACTED]');
     expect(parsed.headers['x-hookmend-event-id']).toBe('evt_1');
   });
+
+  it('redacts outgoingSecret and outgoingSecretEnc at top level and nested paths', () => {
+    const chunks = [];
+    const dest = new Writable({
+      write(chunk, _enc, cb) {
+        chunks.push(chunk.toString());
+        cb();
+      },
+    });
+    const log = createLogger({}, dest);
+
+    log.info(
+      {
+        outgoingSecret: 'top-secret-plain',
+        outgoingSecretEnc: { v: 1, iv: 'iv', tag: 'tag', ct: 'ct' },
+        source: {
+          slug: 'src-1',
+          outgoingSecret: 'nested-secret-plain',
+          outgoingSecretEnc: { v: 1, iv: 'iv2', tag: 'tag2', ct: 'ct2' },
+        },
+      },
+      'source log'
+    );
+
+    expect(chunks.length).toBe(1);
+    const parsed = JSON.parse(chunks[0]);
+    expect(parsed.outgoingSecret).toBe('[REDACTED]');
+    expect(parsed.outgoingSecretEnc).toBe('[REDACTED]');
+    expect(parsed.source.outgoingSecret).toBe('[REDACTED]');
+    expect(parsed.source.outgoingSecretEnc).toBe('[REDACTED]');
+    expect(parsed.source.slug).toBe('src-1');
+  });
 });

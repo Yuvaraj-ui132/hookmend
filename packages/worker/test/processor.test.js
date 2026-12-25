@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient, ObjectId } from 'mongodb';
 import { UnrecoverableError } from 'bullmq';
+import { encryptOutgoingSecret, generateOutgoingSecret } from '@hookmend/common';
 import { processEvent } from '../src/processor.js';
 
 describe('processEvent', () => {
@@ -511,6 +513,80 @@ describe('processEvent', () => {
     expect(updated.lastError.code).toBe('DOWNSTREAM_BLOCKED');
     expect(updated.lastError.message).not.toContain('http');
     expect(updated.expireAt).toBeInstanceOf(Date);
+  });
+
+  it('sets status dead immediately on attempt 1 with 0 HTTP calls and no secret logs on OUTGOING_SECRET_DECRYPT_FAILED', async () => {
+    const key = randomBytes(32).toString('base64');
+    const wrongKey = randomBytes(32).toString('base64');
+    const plaintext = generateOutgoingSecret();
+    const enc = encryptOutgoingSecret(plaintext, key);
+
+    await db.collection('sources').updateOne(
+      { _id: sourceId },
+      { $set: { outgoingSecretEnc: enc } }
+    );
+
+    const eventId = 'evt_decrypt_dead';
+    const insertRes = await db.collection('events').insertOne({
+      sourceId,
+      sourceSlug: 'sim-payments',
+      eventId,
+      eventType: 'payment.created',
+      status: 'received',
+      rawBodyHash: 'hash_decrypt',
+      payload: { event: 'payment.created', amount: 100, orderId: 'ord-1' },
+      headers: {},
+      deliveryAttempts: 0,
+      receivedAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const fakeFetch = vi.fn().mockResolvedValue({ status: 200 });
+    const fakeQueue = { enqueue: vi.fn() };
+    const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const job = {
+      id: `${eventId}_v0`,
+      data: { eventObjectId: insertRes.insertedId.toString(), eventId },
+      opts: { attempts: 5 },
+      attemptsMade: 0,
+    };
+
+    await expect(
+      processEvent({
+        job,
+        db,
+        deps: {
+          fetch: fakeFetch,
+          queue: fakeQueue,
+          logger: fakeLogger,
+          config: {
+            EVENT_TTL_DAYS: 14,
+            DOWNSTREAM_TIMEOUT_MS: 5000,
+            OUTGOING_SECRETS_KEY: wrongKey,
+            OUTGOING_SIGNING_SECRET: 'global-fallback-must-not-be-used',
+          },
+        },
+      })
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+
+    expect(fakeFetch).not.toHaveBeenCalled();
+
+    const updated = await db.collection('events').findOne({ _id: insertRes.insertedId });
+    expect(updated.status).toBe('dead');
+    expect(updated.deliveryAttempts).toBe(1);
+    expect(updated.lastError.code).toBe('OUTGOING_SECRET_DECRYPT_FAILED');
+    expect(updated.expireAt).toBeInstanceOf(Date);
+
+    const leakSurface = JSON.stringify({
+      lastError: updated.lastError,
+      info: fakeLogger.info.mock.calls,
+      warn: fakeLogger.warn.mock.calls,
+      error: fakeLogger.error.mock.calls,
+    });
+    for (const secret of [key, wrongKey, plaintext, enc.ct, enc.iv, enc.tag]) {
+      expect(leakSurface).not.toContain(secret);
+    }
   });
 
   it('sets status dead immediately without retrying when delivery fails with DOWNSTREAM_REDIRECT', async () => {

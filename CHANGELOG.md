@@ -2,7 +2,10 @@
 
 All notable changes to Hookmend are documented in this file.
 
-## [2.1.2] - 2026-12-25
+## [2.1.2] - 2026-12-26
+
+### Runtime & Security
+- **Node.js 24 migration (`#57`):** Moved `Dockerfile`, CI workflow, and `package.json` `engines` from Node 20 (EOL) to pinned `node:24.24.0-alpine3.25@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f`, and stripped `npm`, `npx`, `corepack`, and `yarn` from the runtime image (`node-pkg` Trivy findings reduced from `2 CRIT / 37 HIGH` to `0`).
 
 ### Security
 - **Reserved environment-variable name validation (`D60`):**

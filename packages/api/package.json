@@ -15,7 +15,7 @@
     "express": "^5.0.1",
     "express-rate-limit": "^7.4.1",
     "mongodb": "^7.10.0",
-    "nanoid": "^5.0.7",
+    "nanoid": "^6.0.2",
     "pino": "^10.4.0"
   },
   "devDependencies": {

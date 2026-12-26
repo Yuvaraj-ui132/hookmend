@@ -1,5 +1,5 @@
 # Stage 1: Install production dependencies cleanly
-FROM node:20.19.6-alpine3.22 AS deps
+FROM node:24.24.0-alpine3.25@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS deps
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -13,7 +13,10 @@ RUN npm ci --omit=dev && \
     mkdir -p /app/packages/api/node_modules /app/packages/common/node_modules /app/packages/worker/node_modules
 
 # Stage 2: Production runtime (single-container API + Worker for 512 MB free-tier)
-FROM node:20.19.6-alpine3.22 AS runner
+FROM node:24.24.0-alpine3.25@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS runner
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 ENV NODE_ENV=production
 
